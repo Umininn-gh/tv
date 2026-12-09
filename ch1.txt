@@ -59,3 +59,4 @@ WC-A,no25no2501,at
 KPOP,wonyoung-gallery,kick
 達狗,underground_dv,twitch
 hi7EE,ni6f7smd,twitch
+FNS,tkg15369,twitch
