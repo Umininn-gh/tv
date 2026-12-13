@@ -1332,7 +1332,7 @@ function syncActivePlayers(requested, emptyMessage = '未選擇頻道', { resetP
 }
 
 function pruneActivePlayers() {
-    if (!activePlayers.size) { playerNameOverlay?.refresh(); return; }
+    if (!activePlayers.size) { playerNameOverlay?.refresh(); playerWindowControls?.refresh(); return; }
     const available = new Map(channels.map(channel => [ChannelList.channelKey(channel), channel]));
     activePlayers.forEach((entry, key) => {
         if (available.has(key)) {
@@ -2609,6 +2609,19 @@ function applyPlayerBookmark(value) {
     refresh();
 })();
 
+// The initial OK frame is outside activePlayers. Its mute/autoplay parameters
+// may change while the same channel is playing.
+function initialPlayerChannel(frame) {
+    try {
+        const source = new URL(frame.src, location.href);
+        return channels.find(channel => {
+            if (channel.platform !== 'ok') return false;
+            const candidate = new URL(PLATFORMS.ok.buildUrl(channel, false), location.href);
+            return source.origin === candidate.origin && source.pathname === candidate.pathname;
+        });
+    } catch (_) { return null; }
+}
+
 /* Names and selection highlights share a sibling layer above embedded media.
    Positioned iframe descendants can cover an outline on the player itself. */
 (function initPlayerNameOverlay() {
@@ -2634,17 +2647,8 @@ function applyPlayerBookmark(value) {
         // Measure the layer's coordinate space after restoring it from hidden.
         layer.hidden = false;
         const items = Array.from(activePlayers, ([key, entry]) => ({ key, name: entry.channel.name, element: getPlayerElement(entry) }));
-        // The initial OK player predates a channel selection and is outside the map.
         const initial = !items.length && pane.querySelector('#MyFrame');
-        if (initial) {
-            let name = '目前播放器';
-            try {
-                const path = new URL(initial.src).pathname;
-                name = channels.find(channel => channel.platform === 'ok' &&
-                    new URL(PLATFORMS.ok.buildUrl(channel, false)).pathname === path)?.name || name;
-            } catch (_) {}
-            items.push({ key: 'initial-player', name, element: initial });
-        }
+        if (initial) items.push({ key: 'initial-player', name: initialPlayerChannel(initial)?.name || '目前播放器', element: initial });
         const bounds = layer.getBoundingClientRect();
         const scaleX = bounds.width && layer.offsetWidth ? bounds.width / layer.offsetWidth : 1;
         const scaleY = bounds.height && layer.offsetHeight ? bounds.height / layer.offsetHeight : 1;
@@ -2785,17 +2789,8 @@ function applyPlayerBookmark(value) {
         }
         const initial = !nextItems.size && pane.querySelector('#MyFrame');
         if (initial) {
-            let key = null;
-            try {
-                const source = new URL(initial.src, location.href);
-                const channel = channels.find(channel => {
-                    if (channel.platform !== 'ok') return false;
-                    const candidate = new URL(PLATFORMS.ok.buildUrl(channel, false), location.href);
-                    return source.origin === candidate.origin && source.pathname === candidate.pathname;
-                });
-                if (channel) key = ChannelList.channelKey(channel);
-            } catch (_) {}
-            nextItems.set(initial, key);
+            const channel = initialPlayerChannel(initial);
+            nextItems.set(initial, channel ? ChannelList.channelKey(channel) : null);
         }
         const nextCards = new Map();
         for (const [key, control] of channelOptionControls) {
@@ -2940,7 +2935,7 @@ function applyPlayerBookmark(value) {
     function render() {
         const items = Array.from(activePlayers, ([key, entry]) => ({ key, name: entry.channel.name, element: getPlayerElement(entry) }));
         const initial = !items.length && pane.querySelector('#MyFrame');
-        if (initial) items.push({ key: 'initial-player', name: '目前播放器', element: initial });
+        if (initial) items.push({ key: 'initial-player', name: initialPlayerChannel(initial)?.name, element: initial });
         const visible = items.filter(item => item.element.isConnected);
         const keys = new Set(visible.map(item => item.key));
         for (const [key, cell] of cells) if (!keys.has(key)) {
@@ -2966,7 +2961,9 @@ function applyPlayerBookmark(value) {
         const uniform = activePlayers.size > 1 && geometry.items.length === activePlayers.size &&
             geometry.items.every(item => item.span === 1);
         const rectangles = new Map(visible.map(item => [item.key, getPlayerLayoutRect(item.element)]));
-        for (const { key, name, element } of visible) {
+        for (const { key, name: rawName, element } of visible) {
+            const channelName = String(rawName ?? '');
+            const name = channelName || '目前播放器';
             let cell = cells.get(key);
             if (!cell) {
                 const node = document.createElement('div');
@@ -3100,11 +3097,12 @@ function applyPlayerBookmark(value) {
             }
             const nameLeft = 3 + leftCount * (cornerSize + 3);
             const nameWidth = Math.max(0, rect.width - nameLeft - toolbarCount * cornerSize - 6);
-            const channelName = String(name ?? '');
             if (cell.nameLabel.textContent !== channelName) cell.nameLabel.textContent = channelName;
-            cell.nameLabel.hidden = !(canSwapFocus || canPromote || span > 1) || nameWidth < 12;
-            cell.nameLabel.style.left = `${nameLeft}px`;
-            cell.nameLabel.style.maxWidth = `${nameWidth}px`;
+            cell.nameLabel.hidden = !channelName.trim() || rect.width < 18 || rect.height < 12;
+            // Only the hover/focus toolbar needs to reserve room for shortcuts.
+            cell.nameLabel.style.setProperty('--name-toolbar-left', `${nameLeft}px`);
+            cell.nameLabel.style.setProperty('--name-toolbar-width', `${nameWidth}px`);
+            cell.nameLabel.style.setProperty('--name-toolbar-display', nameWidth < 12 ? 'none' : 'block');
             const source = geometryItems.get(key);
             const targets = new Set();
             for (const [direction, label] of Object.entries(directions)) {

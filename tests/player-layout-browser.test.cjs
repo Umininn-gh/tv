@@ -1412,7 +1412,8 @@ test('window controls track native hover, preserve iframe center click-through a
     }
     await settlePane(f,320,650);await waitWindowGeometry(f);await hoverWindow(f,keys[0]);
     await f.page.evaluate(()=>{document.getElementById('multi-stream-container-wrapper').style.padding='0'});
-    await settlePane(f,260,8);await waitWindowGeometry(f);await hoverWindow(f,keys[0]);
+    // Leave only two content pixels after borders, below even the smallest toolbar's 3px inset.
+    await settlePane(f,260,4);await waitWindowGeometry(f);await hoverWindow(f,keys[0]);
     const clipped=await windowCell(f,keys[0]).evaluate(cell=>{
         const button=cell.querySelector('[data-player-action="close"]'),box=button.getBoundingClientRect(),bounds=cell.getBoundingClientRect();
         return {below:box.top+box.height/2>bounds.bottom,hit:document.elementFromPoint(box.left+box.width/2,box.top+box.height/2)?.closest('button[data-player-action]')===button};

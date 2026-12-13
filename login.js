@@ -93,10 +93,10 @@
             await loadScript('./stream-quality.js?v=20261016-twitch-auto-init').catch(error => console.warn('畫質調節暫時未能載入，沿用平台播放器。', error));
             await loadScript('./embed-audio.js').catch(error => console.warn('YouTube 聲音同步暫時未能載入，請使用播放器聲音控制。', error));
             await loadScript('./menu-dismiss.js?v=20261103-corner-menu-idle');
-            await loadScript('./topbar-menu.js?v=20261103-corner-menu-idle');
+            await loadScript('./topbar-menu.js?v=20261213-player-names');
             await loadScript('./layout-bookmarks.js?v=20261104-last-row-center');
             await loadScript('./shared-bookmarks.js?v=20261024-bookmarks-delete-all');
-            await loadScript('./tv-app.js?v=20261107-sklive-smashcast');
+            await loadScript('./tv-app.js?v=20261213-player-names');
             if (!window.tvAppReady || typeof window.tvAppReady.then !== 'function') {
                 throw new Error('TV application did not initialize');
             }

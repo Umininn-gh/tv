@@ -19,7 +19,12 @@ const trigger = '#topbar-options-btn';
 const menu = '#topbar-options-panel';
 const taskTrigger = '#topbar-tasks-btn';
 const taskPanel = '#topbar-tasks-panel';
-const originalIds = ['hideNotLiveToggle', 'channel-actions', 'logout-btn', 'toggle-all-audio',
+const avTrigger = '#topbar-av-btn';
+const avPanel = '#topbar-av-panel';
+const names = '#show-player-names';
+const sound = '#toggle-all-audio';
+const originalIds = ['hideNotLiveToggle', 'channel-actions', 'logout-btn',
+    'topbar-av-btn', 'topbar-av-panel', 'show-player-names', 'toggle-all-audio',
     'global-audio-feedback', 'more-channels-btn', 'layout-bookmarks-btn'];
 let browser;
 
@@ -60,7 +65,7 @@ test.before(async () => {
 });
 test.after(async () => { await browser?.close(); });
 
-async function fixture(t, { width = 495, userscript = false } = {}) {
+async function fixture(t, { width = 495, userscript = false, blockStorage = false, reloads = 0 } = {}) {
     const html = readSite('index.html');
     const css = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map(match => match[1]).join('\n');
     const pageBodyPanel = html.match(/<[^>]+id="topbar-options-panel"[^>]*>[\s\S]*?<\/(?:div|section|nav)>/)?.[0] || '';
@@ -113,6 +118,21 @@ async function fixture(t, { width = 495, userscript = false } = {}) {
         blocked.push(url); return route.abort();
     });
     await page.goto(siteUrl, { waitUntil: 'load' });
+    if (blockStorage) await page.evaluate(() => {
+        Object.defineProperty(window, 'localStorage', { get() { throw new DOMException('Site storage unavailable', 'SecurityError'); } });
+    });
+    await startToolbar(page);
+    if (userscript) await addUserscript(page);
+    t.after(async () => {
+        assert.deepEqual(errors, [], 'no browser runtime errors');
+        assert.deepEqual(blocked, [], 'test content stays within routed local fixtures');
+        assert.deepEqual(navigations, Array.from({length: reloads + 1}, () => [siteUrl, frameUrl]).flat(),
+            'only intentional full page loads navigate the site and its player iframe');
+    });
+    return page;
+}
+
+async function startToolbar(page) {
     await page.addScriptTag({ content: readSite('assets/js/menu-dismiss.js', 'menu-dismiss.js') });
     await page.addScriptTag({ content: readSite('assets/js/topbar-menu.js', 'topbar-menu.js') });
     await page.evaluate(() => {
@@ -124,13 +144,6 @@ async function fixture(t, { width = 495, userscript = false } = {}) {
         fixture.events=[];
         for(const type of ['pointerdown','mousedown','pointerup','mouseup','click','focusin','focusout']) document.addEventListener(type,event=>fixture.events.push({type,target:event.target.id||event.target.tagName,active:document.activeElement?.id,open:topbarOptionsMenu.opened}),true);
     });
-    if (userscript) await addUserscript(page);
-    t.after(async () => {
-        assert.deepEqual(errors, [], 'no browser runtime errors');
-        assert.deepEqual(blocked, [], 'test content stays within routed local fixtures');
-        assert.deepEqual(navigations, [siteUrl, frameUrl], 'toolbar changes never navigate or reload the player iframe');
-    });
-    return page;
 }
 
 async function addUserscript(page) {
@@ -147,6 +160,15 @@ async function addUserscript(page) {
 async function open(page) {
     if (await page.locator(trigger).getAttribute('aria-expanded') !== 'true') await page.locator(trigger).click();
     assert.equal(await page.locator(menu).isVisible(), true, 'options are visible after the genuine click');
+}
+async function openAV(page) {
+    if (await page.locator(trigger).isVisible()) await open(page);
+    if (await page.locator(avTrigger).getAttribute('aria-expanded') !== 'true') await page.locator(avTrigger).click();
+    assert.equal(await page.locator(avPanel).isVisible(), true, 'sound and name choices open together');
+}
+async function assertNames(page, value) {
+    assert.equal(await page.locator(names).isChecked(), value);
+    assert.equal(await page.locator('html').getAttribute('data-player-names'), String(value));
 }
 async function assertIdentity(page) {
     assert.deepEqual(await page.evaluate(() => fixture.identity()), {
@@ -167,15 +189,28 @@ for (const width of [320,375,495,768,769,1024,1440]) {
         if (width <= 768) assert.equal(compact, true, 'narrow screens always use the options dropdown');
         if (compact) {
             await noClipping(page, trigger); await open(page); await noClipping(page, menu);
-            for (const id of ['hideNotLiveToggle','topbar-tasks-btn','logout-btn','toggle-all-audio','more-channels-btn','layout-bookmarks-btn']) {
+            for (const id of ['hideNotLiveToggle','topbar-tasks-btn','logout-btn','topbar-av-btn','more-channels-btn','layout-bookmarks-btn']) {
                 assert.equal(await page.locator('#'+id).isVisible(), true, id + ' is reachable');
                 await noClipping(page, '#'+id);
             }
-            const order = await page.locator(menu).evaluate(panel => [...panel.querySelectorAll('#hideNotLiveToggle,#topbar-tasks-btn,#logout-btn,#toggle-all-audio,#more-channels-btn,#layout-bookmarks-btn')].map(element=>element.id));
-            assert.deepEqual(order,['hideNotLiveToggle','topbar-tasks-btn','logout-btn','toggle-all-audio','more-channels-btn','layout-bookmarks-btn']);
+            const order = await page.locator(menu).evaluate(panel => [...panel.querySelectorAll('#hideNotLiveToggle,#topbar-tasks-btn,#logout-btn,#topbar-av-btn,#more-channels-btn,#layout-bookmarks-btn')].map(element=>element.id));
+            assert.deepEqual(order,['hideNotLiveToggle','topbar-tasks-btn','logout-btn','topbar-av-btn','more-channels-btn','layout-bookmarks-btn']);
         } else {
-            for(const id of ['hideNotLiveToggle','channel-actions','logout-btn','toggle-all-audio','more-channels-btn','layout-bookmarks-btn']) await noClipping(page,'#'+id);
+            for(const id of ['hideNotLiveToggle','channel-actions','logout-btn','topbar-av-btn','more-channels-btn','layout-bookmarks-btn']) await noClipping(page,'#'+id);
         }
+        assert.match(await page.locator(avTrigger).textContent(), /📺\s*\/\s*📢/);
+        assert.equal(await page.locator(avTrigger).getAttribute('aria-controls'), 'topbar-av-panel');
+        assert.equal(await page.locator(avTrigger).getAttribute('aria-expanded'), 'false');
+        assert.equal(await page.locator(sound).isVisible(), false);
+        await openAV(page);
+        assert.equal(await page.locator(avTrigger).getAttribute('aria-expanded'), 'true');
+        assert.equal(await page.locator(menu).locator(avPanel).count(), compact ? 1 : 0);
+        assert.deepEqual(await page.locator(avPanel).locator('input, button').evaluateAll(nodes => nodes.map(node => node.id)),
+            ['show-player-names', 'toggle-all-audio']);
+        await assertNames(page, true);
+        for (const selector of [avPanel, names, sound]) await noClipping(page, selector);
+        const checkbox = await page.locator(names).boundingBox(), command = await page.locator(sound).boundingBox();
+        assert.ok(checkbox.y + checkbox.height <= command.y + .5, 'name setting appears above the audio action');
         if(width<=768) {
             assert.equal(await page.locator('#mobile-menu-btn').isVisible(),true,'mobile channel list remains reachable beside the options dropdown');
             await noClipping(page,'#mobile-menu-btn');
@@ -191,12 +226,18 @@ test('compact menu keeps native checkbox, task destination, mute, watch, bookmar
     await page.locator('#hideNotLiveToggle').click();
     assert.equal(await page.locator('#toggleNotLive').isChecked(),true,JSON.stringify(await page.evaluate(()=>fixture.events)));
     assert.equal(await page.evaluate(()=>localStorage.getItem('fixture-offline')),'true');
+    await openAV(page);
+    await page.locator(taskTrigger).click();
+    assert.equal(await page.locator(avPanel).isVisible(),false, '台務 collapses the adjacent name and audio group');
+    await openAV(page);
+    assert.equal(await page.locator(taskPanel).isVisible(),false, 'opening the name and audio group collapses 台務');
     await page.locator(taskTrigger).click();
     assert.equal(await page.locator(taskPanel).isVisible(),true);
     await page.locator(taskPanel).getByRole('button',{name:'➕ 加台',exact:true}).click();
     assert.deepEqual(await page.evaluate(()=>fixture.changes),['new']);
-    await open(page);await page.locator('#toggle-all-audio').click();
-    await open(page);assert.match(await page.locator('#toggle-all-audio').textContent(),/全部開聲/);
+    await openAV(page);await page.locator(sound).click();
+    assert.equal(await page.locator(menu).isVisible(),false);
+    await openAV(page);assert.match(await page.locator(sound).textContent(),/全部開聲/);
     await page.locator('#more-channels-btn').click();
     await open(page);await page.locator('#layout-bookmarks-btn').click();
     await open(page);await page.locator('#logout-btn').click();
@@ -296,8 +337,8 @@ test('late built userscript remains the same live shadow host across compact/wid
     await assertIdentity(page);
 });
 
-test('real userscript global-audio interception executes once and still closes compact options', cases, async t => {
-    const page=await fixture(t,{userscript:true});
+for (const width of [495, 1440]) test(`real userscript global-audio interception executes once and closes menus at ${width}px`, cases, async t => {
+    const page=await fixture(t,{width,userscript:true});
     await page.waitForFunction(()=>document.getElementById('fixture-video').readyState>=2);
     await page.waitForFunction(()=>document.getElementById('toggle-all-audio').textContent.includes('全部開聲'));
     await page.evaluate(()=>{
@@ -305,14 +346,135 @@ test('real userscript global-audio interception executes once and still closes c
         const video=document.getElementById('fixture-video'),property=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'muted');
         Object.defineProperty(video,'muted',{configurable:true,get(){return property.get.call(this)},set(value){fixture.muteWrites.push(Boolean(value));return property.set.call(this,value)}});
     });
-    await open(page);await page.locator('#toggle-all-audio').click();
+    await openAV(page);
+    assert.match(await page.locator(sound).textContent(), /全部開聲/);
+    await page.locator(names).click();
+    await assertNames(page,false);
+    assert.deepEqual(await page.evaluate(()=>fixture.muteWrites), [], 'changing the name setting never issues a mute or unmute');
+    await page.locator(sound).click();
+    await page.locator(avPanel).waitFor({state:'hidden'});
     await page.waitForFunction(()=>!topbarOptionsMenu.opened);
     await page.waitForFunction(()=>!document.getElementById('fixture-video').muted);
     assert.equal(await page.evaluate(()=>fixture.clicks.audio||0),0,'userscript capture keeps the original fallback handler suppressed');
     assert.equal(await page.evaluate(()=>fixture.muteWrites.filter(value=>!value).length),1,'the one click sends exactly one native unmute');
     assert.equal(await page.locator(menu).isVisible(),false,'capture-phase userscript interception cannot leave dropdown stuck open');
+    await openAV(page);
+    await assertNames(page,false);
+    await page.waitForFunction(()=>document.getElementById('toggle-all-audio').textContent.includes('全部靜音'));
+    await page.locator(sound).click();
+    await page.locator(avPanel).waitFor({state:'hidden'});
+    await page.waitForFunction(()=>document.getElementById('fixture-video').muted);
+    assert.equal(await page.evaluate(()=>fixture.clicks.audio||0),0,'fallback stays suppressed on mute too');
+    assert.equal(await page.evaluate(()=>fixture.muteWrites.filter(Boolean).length),1,'one genuine mute click produces one native mute');
     await assertIdentity(page);
 });
+
+test('name checkbox defaults on and retains either preference across real page loads and toolbar breakpoints', cases, async t => {
+    const page = await fixture(t, { width: 1440, reloads: 2 });
+    await openAV(page);
+    await assertNames(page, true);
+    for (const value of [false, true]) {
+        await page.locator(avPanel).getByRole('checkbox', { name: /台名/ }).click();
+        await assertNames(page, value);
+        assert.equal(await page.evaluate(() => localStorage.getItem('umininn.playerNames')), String(value));
+        assert.equal(await page.locator(avPanel).isVisible(), true, 'changing a preference leaves audio available');
+        assert.equal(await page.evaluate(() => fixture.clicks.audio || 0), 0);
+        await assertIdentity(page);
+        await page.locator(names).focus();
+        await page.setViewportSize({ width: value ? 1440 : 375, height: 820 });
+        await page.waitForFunction(() => topbarOptionsMenu.compact === (innerWidth < 768));
+        assert.equal(await page.locator(avTrigger).getAttribute('aria-expanded'), 'false');
+        assert.equal(await page.locator(avPanel).isVisible(), false, 'a resize never leaves a detached popup');
+        assert.equal(await page.evaluate(() => document.activeElement.id), value ? 'topbar-av-btn' : 'topbar-options-btn');
+        await openAV(page);
+        await page.locator(names).focus();
+        await page.keyboard.press('Escape');
+        assert.equal(await page.evaluate(() => document.activeElement.id), 'topbar-av-btn');
+        await assertNames(page, value);
+        await assertIdentity(page);
+        await page.reload({ waitUntil: 'load' });
+        await startToolbar(page);
+        await assertNames(page, value);
+        await openAV(page);
+        await assertNames(page, value);
+        await assertIdentity(page);
+    }
+});
+
+test('a blocked preference store still allows temporary toggles and both native sound actions', cases, async t => {
+    const page = await fixture(t, { width: 1440, blockStorage: true });
+    await openAV(page);
+    await assertNames(page, true);
+    for (const value of [false, true]) {
+        await page.locator(names).click();
+        await assertNames(page, value);
+        await page.locator(sound).click();
+        await page.locator(avPanel).waitFor({ state: 'hidden' });
+        await openAV(page);
+        assert.match(await page.locator(sound).textContent(), value ? /全部靜音/ : /全部開聲/);
+        await assertNames(page, value);
+    }
+    assert.equal(await page.evaluate(() => fixture.clicks.audio), 2);
+    await assertIdentity(page);
+});
+
+for (const width of [375, 1440]) {
+    test(`name and audio controls support keyboard disclosure, Escape, and clicks outside at ${width}px`, cases, async t => {
+        const page = await fixture(t, { width });
+        const compact = width < 768;
+        if (compact) await open(page);
+        const button = page.locator(avTrigger);
+        await button.focus();
+        await page.keyboard.press(compact ? 'ArrowRight' : 'ArrowDown');
+        assert.equal(await page.locator(avPanel).isVisible(), true);
+        assert.equal(await page.evaluate(() => document.activeElement.id), 'show-player-names');
+        await page.keyboard.press('Space');
+        await assertNames(page, false);
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(() => document.activeElement.id), 'toggle-all-audio');
+        await page.keyboard.press('Escape');
+        assert.equal(await page.locator(avPanel).isVisible(), false);
+        assert.equal(await button.getAttribute('aria-expanded'), 'false');
+        assert.equal(await page.evaluate(() => document.activeElement.id), 'topbar-av-btn');
+        assert.equal(await page.locator(menu).isVisible(), compact, 'first Escape preserves the parent menu');
+        await page.keyboard.press('Enter');
+        assert.equal(await page.locator(avPanel).isVisible(), true);
+        await page.keyboard.press('Escape');
+        if (compact) {
+            await page.keyboard.press('Escape');
+            assert.equal(await page.locator(menu).isVisible(), false);
+            assert.equal(await page.evaluate(() => document.activeElement.id), 'topbar-options-btn');
+        }
+        await openAV(page);
+        await page.locator('#outside').click({ position: { x: 6, y: 8 } });
+        assert.equal(await page.locator(avPanel).isVisible(), false);
+        await openAV(page);
+        await page.frameLocator('#fixture-frame').locator('#frame-button').click({ position: { x: 10, y: 40 } });
+        await page.locator(avPanel).waitFor({ state: 'hidden' });
+        await assertNames(page, false);
+        assert.equal(await page.evaluate(() => fixture.clicks.audio || 0), 0);
+        await assertIdentity(page);
+    });
+
+    test(`an active name checkbox refreshes the 30 second idle deadline at ${width}px`, cases, async t => {
+        const page = await fixture(t, { width });
+        await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+        await page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
+        await openAV(page);
+        await page.clock.fastForward(29000);
+        await page.locator(names).click();
+        await page.clock.fastForward(1000);
+        await page.evaluate(() => { document.getElementById('toggle-all-audio').textContent = '🔊 全部開聲'; });
+        await page.clock.fastForward(28999);
+        assert.equal(await page.locator(avPanel).isVisible(), true);
+        await page.clock.fastForward(1);
+        assert.equal(await page.locator(avPanel).isVisible(), false);
+        assert.equal(await page.locator(menu).isVisible(), false);
+        assert.equal(await page.locator(avTrigger).getAttribute('aria-expanded'), 'false');
+        await assertNames(page, false);
+        await assertIdentity(page);
+    });
+}
 
 test('toolbar breakpoint responds to late shadow control width and keeps hysteresis without repeated reparenting', cases, async t => {
     const page=await fixture(t,{width:1440});
@@ -408,6 +570,13 @@ test('short viewport scrolls options and task submenu without clipping the last 
     const userscriptAction=page.locator(taskPanel).getByRole('button',{name:'🧩 userscript',exact:true});
     await userscriptAction.scrollIntoViewIfNeeded();await userscriptAction.click();
     assert.deepEqual(await page.evaluate(()=>fixture.changes),['userscript']);
+    await openAV(page);
+    await page.locator(names).click();
+    await assertNames(page,false);
+    await page.locator(sound).scrollIntoViewIfNeeded();
+    const audioRect = await page.locator(sound).boundingBox();
+    assert.ok(audioRect && audioRect.y >= 0 && audioRect.y + audioRect.height <= 280.5);
+    await noClipping(page,sound);
     await open(page);
     await page.locator('#umininn-player-control-host #toggle').scrollIntoViewIfNeeded();
     await page.locator('#umininn-player-control-host #toggle').click();
@@ -432,8 +601,13 @@ test('responsive toolbar screenshots cover narrow and wide production controls',
     const output=path.join(root,'outputs');fs.mkdirSync(output,{recursive:true});
     await open(page);await page.locator(taskTrigger).click();
     await page.screenshot({path:path.join(output,`topbar-menu-${engine}-${process.env.UMININN_BROWSER_LABEL||'browser'}-495.png`)});
+    await page.locator(taskTrigger).click();
+    await openAV(page);
+    await page.screenshot({path:path.join(output,`topbar-av-${engine}-495.png`)});
     await page.setViewportSize({width:1440,height:820});
     await page.waitForFunction(()=>!topbarOptionsMenu.compact);
     await page.screenshot({path:path.join(output,`topbar-menu-${engine}-${process.env.UMININN_BROWSER_LABEL||'browser'}-1440.png`)});
+    await openAV(page);
+    await page.screenshot({path:path.join(output,`topbar-av-${engine}-1440.png`)});
     await assertIdentity(page);
 });

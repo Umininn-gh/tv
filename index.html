@@ -336,7 +336,7 @@
         #global-audio-feedback { max-width: 13em; overflow: hidden; text-overflow: ellipsis; font-size: 10px; }
         #global-audio-feedback[hidden] { display: none; }
         #topbar-options-btn[hidden], #topbar-options-panel[hidden], #topbar-options-panel > [hidden],
-        #topbar-tasks-panel[hidden] { display: none !important; }
+        #topbar-tasks-panel[hidden], #topbar-av-panel[hidden] { display: none !important; }
         #top-bar #topbar-options-btn {
             flex: 0 0 auto;
             height: 22px;
@@ -344,8 +344,10 @@
             padding: 0 10px;
             gap: 6px;
         }
-        #topbar-options-btn[aria-expanded="true"] { background: var(--bg-3); }
-        #topbar-options-btn:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+        #topbar-options-btn[aria-expanded="true"], #topbar-av-btn[aria-expanded="true"] { background: var(--bg-3); }
+        #topbar-options-btn:focus-visible, #topbar-av-btn:focus-visible { outline: 2px solid var(--green); outline-offset: 2px; }
+        #top-bar #topbar-av-btn { padding-inline: 10px; }
+        #top-bar #topbar-av-btn::after { content: '▾'; color: var(--label-2); }
         #top-bar[data-options-compact="true"] #input-container {
             min-width: 0;
             overflow: visible;
@@ -354,7 +356,7 @@
         }
         /* The toolbar clips its contents. Keep the dropdown in the body so it
            can extend over the viewing area without changing player layout. */
-        #topbar-options-panel {
+        #topbar-options-panel, body > #topbar-av-panel {
             position: fixed;
             z-index: 12000;
             top: 36px;
@@ -388,7 +390,8 @@
             font-size: 14px;
             line-height: 1.4;
         }
-        #topbar-options-panel button:hover { background: var(--bg-3); }
+        #topbar-options-panel button:hover, #topbar-av-panel > :hover { background: var(--bg-3); }
+        #topbar-av-panel button:focus-visible, #topbar-av-panel label:has(:focus-visible),
         #topbar-options-panel button:focus-visible,
         #topbar-options-panel .toggle-switch:focus-within {
             outline: 2px solid var(--green);
@@ -417,17 +420,36 @@
         #topbar-options-panel #hideNotLiveToggle input:checked + .slider::before { transform: translateX(13px); }
         #topbar-tasks-btn { gap: 8px; }
         #topbar-tasks-btn img { width: 20px; height: 20px; object-fit: contain; }
-        #topbar-tasks-btn::after { content: '▸'; margin-left: auto; color: var(--label-2); }
-        #topbar-tasks-btn[aria-expanded="true"]::after { content: '▾'; }
-        #topbar-tasks-panel {
+        #topbar-options-panel :is(#topbar-tasks-btn, #topbar-av-btn)::after { content: '▸'; margin-left: auto; color: var(--label-2); }
+        #topbar-options-panel :is(#topbar-tasks-btn, #topbar-av-btn)[aria-expanded="true"]::after { content: '▾'; }
+        #topbar-tasks-panel, #topbar-options-panel > #topbar-av-panel {
             display: flex;
             flex-direction: column;
+            flex: none;
             gap: 3px;
             margin: 0 0 4px 16px;
             padding: 4px 0 4px 8px;
             border-left: 1px solid var(--sep);
         }
-        #topbar-tasks-panel button {
+        body > #topbar-av-panel { width: min(186px, calc(100vw - 16px)); }
+        #topbar-av-panel > label {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            cursor: pointer;
+            user-select: none;
+        }
+        #show-player-names {
+            flex: none;
+            width: 16px;
+            height: 16px;
+            margin: 0;
+            padding: 0;
+            accent-color: var(--green);
+            cursor: pointer;
+        }
+        #topbar-tasks-panel button, #topbar-av-panel > * {
+            flex: none;
             width: 100%;
             min-height: 34px;
             height: auto;
@@ -757,26 +779,36 @@
         .player-window-name {
             position: absolute;
             top: 3px;
+            left: 3px;
             display: block;
             width: max-content;
-            height: var(--player-corner-size, 18px);
+            max-width: calc(100% - 6px);
+            max-height: calc(100% - 3px);
+            height: 18px;
             box-sizing: border-box;
             padding: 0 3px;
             border-radius: 3px;
-            background: rgba(28, 28, 30, .48);
+            background: rgba(0, 0, 0, .64);
             color: #fff;
-            font-size: min(12px, var(--player-corner-size, 18px));
-            line-height: var(--player-corner-size, 18px);
+            font-size: 12px;
+            line-height: 18px;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
             user-select: none;
             pointer-events: none;
-            opacity: 0;
+            opacity: .9;
         }
+        html[data-player-names="false"] .player-window-name,
         .player-window-name[hidden] { display: none; }
-        .player-window-cell[data-hovered="true"] > .player-window-name,
-        .player-window-cell:has(button:focus-visible) > .player-window-name { opacity: .85; }
+        .player-window-cell:is([data-hovered="true"], :has(button:focus-visible)) > .player-window-name:not([hidden]) {
+            display: var(--name-toolbar-display);
+            left: var(--name-toolbar-left);
+            max-width: var(--name-toolbar-width);
+            height: var(--player-corner-size, 18px);
+            line-height: var(--player-corner-size, 18px);
+            font-size: min(12px, var(--player-corner-size, 18px));
+        }
         .player-window-move:disabled { cursor: default; }
         .player-window-cell[data-hovered="true"] > .player-window-move:disabled,
         .player-window-cell:has(button:focus-visible) > .player-window-move:disabled { opacity: .3; }
@@ -1675,7 +1707,7 @@
     <link rel="stylesheet" href="./login.css">
     <link rel="stylesheet" href="./layout-bookmarks.css?v=20261104-last-row-center">
     <script defer src="./login-config.js"></script>
-    <script defer src="./login.js?v=20261107-sklive-smashcast"></script>
+    <script defer src="./login.js?v=20261213-player-names"></script>
 </head>
 <body class="login-locked">
     <main id="login-screen" class="login-screen">
@@ -1726,7 +1758,8 @@
                     </optgroup>
                 </select>
                 <button id="logout-btn" type="button">登出</button>
-                <button id="toggle-all-audio" type="button" aria-pressed="false" onclick="toggleAllAudio()" title="同步支援的播放器聲音；部分外站播放器會重新載入">🔇 全部靜音</button>
+                <button id="topbar-av-btn" type="button" aria-controls="topbar-av-panel" aria-expanded="false"
+                    aria-label="台名與聲音" title="台名與聲音">📺/📢</button>
                 <span id="global-audio-feedback" role="status" aria-live="polite" hidden></span>
                 <button id="more-channels-btn" onclick="toggleChannelSelection()">📺 看更台</button>
                 <button id="layout-bookmarks-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="layout-bookmarks">🔖 書籤</button>
@@ -1737,6 +1770,10 @@
     </div>
 
     <div id="topbar-options-panel" role="region" aria-label="網站選項" tabindex="-1" hidden></div>
+    <div id="topbar-av-panel" role="group" aria-labelledby="topbar-av-btn" hidden>
+        <label><input type="checkbox" id="show-player-names" checked>左上角常駐台名</label>
+        <button id="toggle-all-audio" type="button" aria-pressed="false" onclick="toggleAllAudio()" title="同步支援的播放器聲音；部分外站播放器會重新載入">🔇 全部靜音</button>
+    </div>
 
     <div id="admin-modal" class="modal-overlay">
         <div class="admin-panel">

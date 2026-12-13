@@ -17,6 +17,7 @@ const { setup, settled, fixed, geometry, heart, actualMouseWindowAction, snapsho
 const browserCase = { skip: process.env.UMININN_BROWSER_TESTS !== '1', timeout: 60000 };
 const cell = (f, key) => f.page.locator(`.player-window-cell[data-player-key=${JSON.stringify(key)}]`);
 const label = (f, key) => cell(f, key).locator('.player-window-name');
+const activeNames = f => f.page.evaluate(() => Object.fromEntries([...activePlayers].map(([key, entry]) => [key, entry.channel.name])));
 async function capture(f, key, name) {
     if (process.env.UMININN_CORNER_NAME_SCREENSHOTS !== '1') return;
     const folder = path.join(__dirname, '../outputs'); fs.mkdirSync(folder, { recursive: true });
@@ -43,13 +44,148 @@ async function nameState(f, key, action) {
     }, action);
 }
 
+// Opacity is significant: the hover labels and controls can keep their
+// rectangles while transparent, so isVisible() alone cannot test this setting.
+async function assertIdleNames(f, expected) {
+    await f.page.mouse.move(1990, 1290);
+    await settled(f);
+    const evidence = await f.page.locator('.player-window-cell').evaluateAll(cells => {
+        function painted(element) {
+            const style = getComputedStyle(element), rect = element.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0 && style.visibility === 'visible' && Number(style.opacity) > 0;
+        }
+        return cells.map(cell => {
+            const tile = cell.getBoundingClientRect();
+            const names = [...cell.querySelectorAll('.player-window-name')].filter(painted).map(label => {
+                const rect = label.getBoundingClientRect();
+                return { text: label.textContent, children: label.childElementCount, pointer: getComputedStyle(label).pointerEvents,
+                    x: rect.left - tile.left, y: rect.top - tile.top, fits: rect.right <= tile.right && rect.bottom <= tile.bottom };
+            });
+            const controls = [...cell.children].filter(node => node.matches('.player-window-buttons,button') && painted(node));
+            return { key: cell.dataset.playerKey, names, controls: controls.map(node => node.className) };
+        });
+    });
+    assert.ok(evidence.length > 0);
+    for (const { key, names, controls } of evidence) {
+        assert.deepEqual(controls, [], key + ' never pins a control with the name');
+        assert.deepEqual(names, expected[key] ? [{ text: expected[key], children: 0, pointer: 'none', x: 3, y: 3, fits: true }] : [], key);
+    }
+    assert.deepEqual(evidence.filter(item => item.names.length).map(item => item.key).sort(), Object.keys(expected).sort());
+}
+
+test('the persistent preference affects only idle names on native and embedded players, without reloading media', browserCase, async t => {
+    for (const [platform, options] of [['direct iframe', { audioUserscript: true }], ['scaled Kick', { productionKick: true }],
+        ['nested Twitch and fallback', { productionTwitch: true }]]) await t.test(platform, async st => {
+        const f = await setup(st, options); if (!f) return;
+        const { keys, initial } = await fixed(f), before = await snapshot(f);
+        const names = await activeNames(f);
+        await assertIdleNames(f, names);
+        if (options.audioUserscript) await capture(f, keys[0], 'idle');
+        for (const enabled of [false, true]) {
+            await f.page.evaluate(value => { document.documentElement.dataset.playerNames = String(value); }, enabled);
+            await assertIdleNames(f, enabled ? names : {});
+            const tile = await cell(f, keys[0]).boundingBox();
+            await f.page.mouse.move(tile.x + tile.width / 2, tile.y + tile.height / 2);
+            await f.page.waitForFunction(() => document.querySelector('.player-window-cell[data-hovered="true"]'));
+            await settled(f);
+            const state = await nameState(f, keys[0], 'promote-top-right');
+            assert.equal(await label(f, keys[0]).count(), 1, 'hover reuses the same label');
+            assert.equal(state.text, names[keys[0]]); assert.ok(state.opacity > 0 && state.name.width > 0);
+            assert.ok(state.name.left >= state.button.right && state.name.right <= state.toolbar.left);
+            assert.equal(state.pointerEvents, 'none'); assert.equal(state.hitName, false);
+            await assertIdleNames(f, enabled ? names : {});
+        }
+        assert.deepEqual(await geometry(f), initial);
+        await assertContinuity(f, before);
+    });
+});
+
+test('the actual toolbar checkbox toggles live names independently of the centered channel-selection overlay', browserCase, async t => {
+    const f = await setup(t); if (!f) return;
+    const read = (migrated, legacy) => {
+        const source = path.join(__dirname, '../site', migrated);
+        return fs.readFileSync(fs.existsSync(source) ? source : path.join(__dirname, '..', legacy), 'utf8');
+    };
+    const html = read('index.html', 'index.html');
+    const start = html.indexOf('<div id="top-bar">'), end = html.indexOf('<div id="admin-modal"', start);
+    assert.ok(start >= 0 && end > start);
+    // Replace the fixture's stub toolbar before taking the media snapshot.
+    await f.page.evaluate(markup => {
+        const stub = document.getElementById('more-channels-btn').parentElement;
+        stub.insertAdjacentHTML('beforebegin', markup);
+        stub.remove();
+    }, html.slice(start, end));
+    await f.page.addScriptTag({ content: read('assets/js/topbar-menu.js', 'topbar-menu.js') });
+    await f.page.evaluate(() => { window.topbarOptionsMenu = UmininnTopbarMenu.create({ window, document }); topbarOptionsMenu.start(); });
+    const { initial } = await fixed(f), before = await snapshot(f), names = await activeNames(f);
+    await assertIdleNames(f, names);
+    const button = f.page.locator('#topbar-av-btn'), checkbox = f.page.locator('#show-player-names');
+    await button.click(); assert.equal(await checkbox.isChecked(), true);
+    await checkbox.uncheck(); await assertIdleNames(f, {});
+    await f.page.locator('#more-channels-btn').click();
+    await f.page.locator('#player-name-overlay').waitFor({ state: 'visible' });
+    await assertIdleNames(f, {});
+    assert.deepEqual(await f.page.locator('.player-name-cell').evaluateAll(cells =>
+        Object.fromEntries(cells.map(node => [node.dataset.playerKey, node.querySelector('.player-name-label').textContent]))), names);
+    await f.page.locator('#more-channels-btn').click();
+    await button.click(); await checkbox.check(); await f.page.keyboard.press('Escape');
+    await assertIdleNames(f, names);
+    await t.test('Escape dismisses the foreground name menu before completing the enlargement editor', async () => {
+        const corner = f.page.locator('.player-window-enlarge-corner[data-enlarge-corner="se"]:not([hidden])').first();
+        const box = await corner.boundingBox(); assert.ok(box);
+        await f.page.mouse.click(box.x + box.width - 1.5, box.y + box.height - 1.5);
+        const editor = f.page.locator('#player-position-editor[data-mode="enlarge"]');
+        await editor.waitFor({ state: 'visible' });
+        await button.click(); await checkbox.focus();
+        assert.equal(await checkbox.isVisible(), true);
+        await f.page.keyboard.press('Escape');
+        assert.equal(await checkbox.isVisible(), false);
+        assert.equal(await editor.isVisible(), true);
+        await f.page.keyboard.press('Escape');
+        assert.equal(await editor.isVisible(), false);
+        await settled(f);
+    });
+    assert.deepEqual(await geometry(f), initial); await assertContinuity(f, before);
+});
+
+test('the initial OK frame shows only a matched channel name and responds to delayed metadata, renames and removal', browserCase, async t => {
+    const f = await setup(t); if (!f) return;
+    let loads = 0;
+    await f.page.route('https://ok.ru/videoembed/12345?**', route => {
+        loads++;
+        return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>OK fixture</title>' });
+    });
+    await f.page.evaluate(async () => {
+        await syncActivePlayers([]);
+        channels = [];
+        const frame = document.createElement('iframe');
+        frame.id = 'MyFrame'; frame.className = 'full-screen-video';
+        frame.src = 'https://ok.ru/videoembed/12345?nochat=1&autoplay=1';
+        await new Promise(resolve => {
+            frame.onload = () => resolve();
+            document.getElementById('multi-stream-container').replaceChildren(frame);
+        });
+    });
+    await assertIdleNames(f, {});
+    for (const name of ['測試台', '更新 <b> & ♡', '']) {
+        await f.page.evaluate(name => {
+            channels = [{ platform: 'at', id: '12345', name: '另一平台' }, { platform: 'ok', id: '123456', name: '另一台' }];
+            if (name) channels.push({ platform: 'ok', id: '12345', name });
+            pruneActivePlayers();
+        }, name);
+        await assertIdleNames(f, name ? { 'initial-player': name } : {});
+    }
+    assert.equal(loads, 1);
+    assert.deepEqual(f.errors, []); assert.deepEqual(f.blocked, []);
+});
+
 test('corner names sit after the current heart or swap shortcut with and without userscript sound controls', browserCase, async t => {
     for (const audioUserscript of [false, true]) await t.test(audioUserscript ? 'sound controls' : 'no userscript', async st => {
         const f = await setup(st, { audioUserscript }); if (!f) return;
         const { keys } = await fixed(f), before = await snapshot(f);
         assert.deepEqual(await visibleNames(f), [...keys].sort());
         await f.page.keyboard.press('Tab'); await heart(f, keys[4]).focus();
-        const names = await f.page.evaluate(() => Object.fromEntries([...activePlayers].map(([key, entry]) => [key, entry.channel.name])));
+        const names = await activeNames(f);
         let state = await nameState(f, keys[4], 'promote-top-right');
         assert.equal(state.text, names[keys[4]]); assert.ok(state.title.includes(state.text));
         assert.ok(state.name.left >= state.button.right && state.name.right <= state.toolbar.left);
@@ -76,7 +212,7 @@ test('corner names sit after the current heart or swap shortcut with and without
 test('enlarged corner names remain with the live player through ordinary growth, shrink and main swaps', browserCase, async t => {
     const f = await setup(t, { audioUserscript: true }); if (!f) return;
     const { keys } = await fixed(f), before = await snapshot(f);
-    const names = await f.page.evaluate(() => Object.fromEntries([...activePlayers].map(([key, entry]) => [key, entry.channel.name])));
+    const names = await activeNames(f);
     async function checkLarge(key, span) {
         const layout = await geometry(f);
         assert.equal(layout.items.find(item => item.key === key).span, span);
@@ -107,7 +243,10 @@ test('long corner names ellipsize inside the free toolbar gap and do not interce
         channels = channels.map(channel => ChannelList.channelKey(channel) === key ? { ...channel, name } : channel);
         await syncActivePlayers(channels);
     }, { key, name });
-    await settled(f); await f.page.keyboard.press('Tab'); await heart(f, key).focus();
+    await assertIdleNames(f, await activeNames(f));
+    const idle = await nameState(f, key, 'promote-top-right');
+    assert.equal(idle.textOverflow, 'ellipsis'); assert.ok(idle.scrollWidth > idle.name.width);
+    await f.page.keyboard.press('Tab'); await heart(f, key).focus();
     const state = await nameState(f, key, 'promote-top-right');
     assert.equal(state.text, name); assert.equal(state.whiteSpace, 'nowrap'); assert.equal(state.overflow, 'hidden');
     assert.equal(state.textOverflow, 'ellipsis'); assert.ok(state.scrollWidth > state.name.width);
@@ -153,7 +292,7 @@ test('corner names refresh metadata without replacing labels, animating, capturi
     assert.deepEqual(await geometry(f), initial); await assertContinuity(f, before);
 });
 
-test('corner labels disappear with their shortcut for single players and editors without changing the selected layout', browserCase, async t => {
+test('corner labels yield to editors and show a single selected channel even without promotion controls', browserCase, async t => {
     const f = await setup(t); if (!f) return;
     const { keys, initial } = await fixed(f), before = await snapshot(f);
     for (const selector of ['#adjust-player-positions', '#enlarge-player']) {
@@ -164,7 +303,10 @@ test('corner labels disappear with their shortcut for single players and editors
     }
     assert.deepEqual(await geometry(f), initial); await assertContinuity(f, before);
     await f.page.evaluate(() => syncActivePlayers([channels[0]])); await settled(f);
-    assert.deepEqual(await visibleNames(f), [], 'a single player has neither promotion shortcut nor corner name');
+    assert.equal(await heart(f, keys[0]).isVisible(), false);
+    await assertIdleNames(f, { [keys[0]]: await f.page.evaluate(() => channels[0].name) });
+    await f.page.evaluate(() => { document.documentElement.dataset.playerNames = 'false'; });
+    await assertIdleNames(f, {});
 });
 
 test('tiny corner labels cannot push icons together or overflow the player when there is no text room', browserCase, async t => {
@@ -175,6 +317,7 @@ test('tiny corner labels cannot push icons together or overflow the player when 
         document.getElementById('multi-stream-container').style.border = '0'; fixture.resize(132, 180);
     });
     await f.page.waitForTimeout(240); const { keys } = await fixed(f, 3);
+    await assertIdleNames(f, await activeNames(f));
     await f.page.keyboard.press('Tab'); await heart(f, keys[0]).focus();
     const controls = await cell(f, keys[0]).evaluate(node => {
         const bounds = node.getBoundingClientRect();

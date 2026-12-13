@@ -1,8 +1,9 @@
 (function (root) {
     'use strict';
 
-    const CONTROL_IDS = ['hideNotLiveToggle', 'channel-actions', 'logout-btn', 'toggle-all-audio',
+    const CONTROL_IDS = ['hideNotLiveToggle', 'channel-actions', 'logout-btn', 'topbar-av-btn',
         'global-audio-feedback', 'more-channels-btn', 'layout-bookmarks-btn', 'umininn-player-control-host'];
+    const PLAYER_NAMES_KEY = 'umininn.playerNames';
     const ACTIVITY = ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup', 'input', 'change', 'wheel', 'touchstart', 'touchend'];
     const COMPACT_WIDTH = 768;
     const EXIT_MARGIN = 48;
@@ -16,7 +17,7 @@
         const shadowObservers = new Map();
         const commandCloseTimers = new Set();
         const listeners = [];
-        let bar, container, input, strip, trigger, panel, tasksButton, tasksPanel;
+        let bar, container, input, strip, trigger, panel, tasksButton, tasksPanel, avButton, avPanel, nameToggle;
         let started = false, disposed = false, compact = false, opened = false;
         let updateFrame = null, idleTimer = null, blurTimer = null, outsideObserver = null;
         let resizeObserver = null, inputObserver = null, panelObserver = null, bodyObserver = null, rootObserver = null;
@@ -75,9 +76,13 @@
             } catch (_) { /* A WindowProxy is not a DOM node. */ }
             return false;
         }
+        // Wide screens have a standalone dropdown. In compact mode the same
+        // controls live inside Options and share its dismissal and idle timer.
+        function menuPanel() { return compact ? panel : avPanel; }
+        function menuButton() { return compact ? trigger : avButton; }
         function eventInside(event) {
             const path = event.composedPath?.() || [event.target];
-            return path.some(node => inside(panel, node) || inside(trigger, node));
+            return path.some(node => inside(menuPanel(), node) || inside(menuButton(), node));
         }
         function viewport() {
             const visual = win.visualViewport;
@@ -91,6 +96,15 @@
             const top = Math.min(Math.max(view.top + 4, bottom), Math.max(view.top + 4, view.height - 48));
             panel.style.top = `${top}px`;
             panel.style.maxHeight = `${Math.max(1, view.height - top - 8)}px`;
+            if (!compact && opened) {
+                const left = win.visualViewport?.offsetLeft || 0;
+                const width = win.visualViewport?.width || win.innerWidth;
+                const anchor = avButton.getBoundingClientRect();
+                avPanel.style.top = panel.style.top;
+                avPanel.style.maxHeight = panel.style.maxHeight;
+                avPanel.style.maxWidth = `${Math.max(1, width - 16)}px`;
+                avPanel.style.left = `${Math.max(left + 8, Math.min(anchor.left, left + width - avPanel.offsetWidth - 8))}px`;
+            }
             positionPlayerPanel();
         }
         function positionPlayerPanel() {
@@ -122,9 +136,64 @@
         }
         function setTasksOpen(value, focusFirst = false) {
             const next = Boolean(value && compact && opened && !tasksButton.disabled);
+            if (next) setAvOpen(false);
             tasksButton.setAttribute('aria-expanded', String(next));
             tasksPanel.hidden = !next;
             if (next && focusFirst) tasksPanel.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
+        }
+        function setAvOpen(value) {
+            if (!avPanel || !avButton) return;
+            avButton.setAttribute('aria-expanded', String(value));
+            avPanel.hidden = !value;
+        }
+        function showAv(focusFirst) {
+            if (compact) {
+                if (!opened) return;
+                setTasksOpen(false);
+                setAvOpen(true);
+                avPanel.scrollIntoView({ block: 'nearest' });
+            } else open(false);
+            if (focusFirst) nameToggle.focus({ preventScroll: true });
+        }
+        function hideAv(restoreFocus) {
+            if (!compact) { close(restoreFocus); return; }
+            setAvOpen(false);
+            if (restoreFocus) avButton.focus({ preventScroll: true });
+        }
+        function setNames(enabled) {
+            nameToggle.checked = enabled;
+            doc.documentElement.dataset.playerNames = String(enabled);
+        }
+        function loadNames() {
+            try { setNames(win.localStorage.getItem(PLAYER_NAMES_KEY) !== 'false'); }
+            catch (_) { setNames(nameToggle.checked); }
+        }
+        function initAv() {
+            avButton = doc.getElementById('topbar-av-btn');
+            avPanel = doc.getElementById('topbar-av-panel');
+            nameToggle = doc.getElementById('show-player-names');
+            if (!avButton || !avPanel || !nameToggle) return;
+            setAvOpen(false);
+            loadNames();
+            on(nameToggle, 'change', () => {
+                setNames(nameToggle.checked);
+                try { win.localStorage.setItem(PLAYER_NAMES_KEY, String(nameToggle.checked)); }
+                catch (_) { /* The setting still works in this tab. */ }
+            });
+            on(win, 'storage', event => {
+                if (event.key !== PLAYER_NAMES_KEY && event.key !== null) return;
+                try { if (event.storageArea === win.localStorage) loadNames(); } catch (_) {}
+            });
+            on(win, 'pageshow', event => { if (event.persisted) loadNames(); });
+            on(avButton, 'click', event => {
+                if (avPanel.hidden) showAv(event.detail === 0);
+                else hideAv(false);
+            });
+            on(avButton, 'keydown', event => {
+                if (event.key !== (compact ? 'ArrowRight' : 'ArrowDown')) return;
+                event.preventDefault();
+                showAv(true);
+            });
         }
         function focusAfterClose(restoreFocus) {
             if (!inside(panel, doc.activeElement)) return;
@@ -146,29 +215,34 @@
             outsideObserver?.dispose();
             outsideObserver = null;
             const wasOpen = opened;
+            const focusInAv = inside(avPanel, doc.activeElement);
             opened = false;
             setTasksOpen(false);
+            setAvOpen(false);
             trigger.setAttribute('aria-expanded', 'false');
             panel.removeAttribute('data-open');
             panel.hidden = true;
-            if (wasOpen) focusAfterClose(restoreFocus);
+            if (wasOpen && focusInAv) menuButton().focus({ preventScroll: true });
+            else if (wasOpen) focusAfterClose(restoreFocus);
         }
         function open(focusFirst = false) {
-            if (!started || disposed || !compact) return;
+            if (!started || disposed || (!compact && !avPanel)) return;
             if (opened) { if (focusFirst) firstFocusable()?.focus({ preventScroll: true }); return; }
             opened = true;
             openGeneration++;
-            panel.hidden = false;
-            panel.setAttribute('data-open', 'true');
-            trigger.setAttribute('aria-expanded', 'true');
+            if (compact) {
+                panel.hidden = false;
+                panel.setAttribute('data-open', 'true');
+                trigger.setAttribute('aria-expanded', 'true');
+            } else setAvOpen(true);
             position();
             const dismiss = options.menuDismiss || root.UmininnMenuDismiss || win.UmininnMenuDismiss;
-            if (dismiss?.observe) outsideObserver = dismiss.observe({ window: win, inside: [panel, trigger], onOutside: () => close(false) });
+            if (dismiss?.observe) outsideObserver = dismiss.observe({ window: win, inside: [menuPanel(), menuButton()], onOutside: () => close(false) });
             armIdle();
             if (focusFirst) firstFocusable()?.focus({ preventScroll: true });
         }
         function firstFocusable() {
-            const nodes = panel.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]');
+            const nodes = menuPanel().querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]');
             return [...nodes].find(node => !node.hidden && !node.closest('[hidden]') && win.getComputedStyle(node).display !== 'none');
         }
         function onTriggerClick() { if (opened) close(false); else open(false); }
@@ -182,10 +256,14 @@
             if (event.key === 'Escape') {
                 event.preventDefault();
                 event.stopPropagation();
-                if (!tasksPanel.hidden) {
+                if (avPanel && !avPanel.hidden) hideAv(true);
+                else if (!tasksPanel.hidden) {
                     setTasksOpen(false);
                     tasksButton.focus({ preventScroll: true });
                 } else close(true);
+            } else if (event.key === 'ArrowLeft' && inside(avPanel, event.target)) {
+                event.preventDefault();
+                hideAv(true);
             } else if (event.key === 'ArrowRight' && event.target === tasksButton) {
                 event.preventDefault();
                 setTasksOpen(true, true);
@@ -201,8 +279,8 @@
         }
         function isPanelCommand(event) {
             const path = event.composedPath?.() || [event.target];
-            if (!path.some(node => inside(panel, node))) return false;
-            if (path.includes(tasksButton) || path.some(node => inside(tasksPanel, node)) ||
+            if (!path.some(node => inside(menuPanel(), node))) return false;
+            if (path.includes(avButton) || path.includes(tasksButton) || path.some(node => inside(tasksPanel, node)) ||
                 path.some(node => inside(doc.getElementById('hideNotLiveToggle'), node))) return false;
             return path.some(node => node?.tagName === 'BUTTON');
         }
@@ -381,6 +459,7 @@
                 }
                 if (id === 'umininn-player-control-host') record.node.setAttribute('data-topbar-menu-compact', '');
                 ordered.push(record.node);
+                if (id === 'topbar-av-btn' && avPanel) ordered.push(avPanel);
             }
             let cursor = panel.firstChild;
             for (const node of ordered) {
@@ -389,6 +468,7 @@
             }
         }
         function restoreControls() {
+            if (avPanel && avPanel.parentNode === panel) panel.after(avPanel);
             for (const record of records.values()) {
                 if (record.anchor.parentNode === input) input.insertBefore(record.node, record.anchor.nextSibling);
                 if (record.node.id === 'channel-actions') record.node.hidden = record.hidden;
@@ -404,9 +484,10 @@
         function focusAfterTransition(next, previousFocus) {
             const record = [...records.values()].find(value => inside(value.node, previousFocus));
             const fromTask = inside(tasksPanel, previousFocus) || inside(tasksButton, previousFocus);
-            if (!record && !fromTask && previousFocus !== trigger) return;
+            const fromAv = inside(avPanel, previousFocus);
+            if (!record && !fromTask && !fromAv && previousFocus !== trigger) return;
             if (next) { trigger.focus({ preventScroll: true }); return; }
-            let destination = fromTask ? records.get('channel-actions')?.node : previousFocus;
+            let destination = fromTask ? records.get('channel-actions')?.node : fromAv ? avButton : previousFocus;
             if (!destination?.isConnected || destination === trigger || destination.closest?.('[hidden]') ||
                 win.getComputedStyle(destination).display === 'none' || destination.disabled) {
                 destination = [...records.values()].map(value => value.node).find(node =>
@@ -429,8 +510,10 @@
                 compact = next;
                 bar.setAttribute('data-options-compact', String(compact));
                 trigger.hidden = !compact;
-                if (compact) arrangeCompact();
-                else restoreControls();
+                if (compact) {
+                    for (const prop of ['left', 'top', 'max-height', 'max-width']) avPanel?.style.removeProperty(prop);
+                    arrangeCompact();
+                } else restoreControls();
                 focusAfterTransition(compact, previousFocus);
             } else if (compact) arrangeCompact();
             position();
@@ -455,13 +538,20 @@
             trigger.setAttribute('aria-expanded', 'false');
             panel.hidden = true;
             createTasks();
+            initAv();
             on(trigger, 'click', onTriggerClick);
             on(trigger, 'keydown', onTriggerKey);
-            on(doc, 'keydown', onKey);
-            on(panel, 'click', onPanelClick);
+            // A foreground menu consumes Escape before the layout editor can
+            // interpret it as confirmation of a pending move or enlargement.
+            on(doc, 'keydown', onKey, true);
             on(win, 'click', onCommandCapture, true);
             on(doc, 'focusin', onFocusIn, true);
-            for (const type of ACTIVITY) on(panel, type, onPanelActivity, { capture: true, passive: true });
+            for (const surface of [panel, avPanel]) {
+                on(surface, 'click', event => { if (surface === menuPanel()) onPanelClick(event); });
+                for (const type of ACTIVITY) on(surface, type, event => {
+                    if (surface === menuPanel()) onPanelActivity(event);
+                }, { capture: true, passive: true });
+            }
             // This covers non-frame documents even if the shared dismiss helper
             // is temporarily unavailable during incremental script loading.
             on(doc, 'pointerdown', onOutside, { capture: true, passive: true });

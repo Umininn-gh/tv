@@ -371,6 +371,11 @@ for (const admin of [false, true]) {
             await page.addScriptTag({ content: read('site/assets/js/player-layout.js') });
             await page.addScriptTag({ content: read('site/assets/js/player-lifecycle.js') });
             await page.addScriptTag({ content: read('site/assets/js/player-audio-bridge.js') });
+            await page.addScriptTag({ content: read('site/assets/js/menu-dismiss.js') });
+            if (!admin) {
+                await page.addScriptTag({ content: read('site/assets/js/topbar-menu.js') });
+                await page.evaluate(() => UmininnTopbarMenu.create({ window, document }).start());
+            }
             await page.addScriptTag({ content: `window.Hls = class {
                 static Events = {MANIFEST_PARSED: 'manifest', ERROR: 'error'};
                 static isSupported() { return true; }
@@ -399,7 +404,13 @@ for (const admin of [false, true]) {
             assert.deepEqual(await page.evaluate(() => ({ retained: retainedVideo === document.querySelector('#multi-stream-container video'),
                 muted: retainedVideo.muted, volume: retainedVideo.volume, paused: retainedVideo.paused })),
             { retained: true, muted: true, volume: 0.27, paused: true });
-            await page.evaluate(() => document.getElementById('toggle-all-audio').click());
+            if (admin) await page.evaluate(() => document.getElementById('toggle-all-audio').click());
+            else {
+                if (await page.locator('#topbar-options-btn').isVisible()) await page.locator('#topbar-options-btn').click();
+                await page.locator('#topbar-av-btn').click();
+                await page.locator('#toggle-all-audio').click();
+                await page.locator('#topbar-av-panel').waitFor({ state: 'hidden' });
+            }
             await page.waitForFunction(admin => admin ? getAdminGlobalMuted() === false : getGlobalMuted() === false, admin);
             assert.equal(await page.evaluate(() => retainedVideo.muted), false);
         } finally {
