@@ -100,7 +100,7 @@ test('the persistent preference affects only idle names on native and embedded p
     });
 });
 
-test('the actual toolbar checkbox toggles live names independently of the centered channel-selection overlay', browserCase, async t => {
+test('the actual toolbar checkbox switches channel selection between corner and center names without losing highlights', browserCase, async t => {
     const f = await setup(t); if (!f) return;
     const read = (migrated, legacy) => {
         const source = path.join(__dirname, '../site', migrated);
@@ -117,18 +117,46 @@ test('the actual toolbar checkbox toggles live names independently of the center
     }, html.slice(start, end));
     await f.page.addScriptTag({ content: read('assets/js/topbar-menu.js', 'topbar-menu.js') });
     await f.page.evaluate(() => { window.topbarOptionsMenu = UmininnTopbarMenu.create({ window, document }); topbarOptionsMenu.start(); });
-    const { initial } = await fixed(f), before = await snapshot(f), names = await activeNames(f);
-    await assertIdleNames(f, names);
+    const { keys, initial } = await fixed(f), before = await snapshot(f), names = await activeNames(f);
     const button = f.page.locator('#topbar-av-btn'), checkbox = f.page.locator('#show-player-names');
-    await button.click(); assert.equal(await checkbox.isChecked(), true);
-    await checkbox.uncheck(); await assertIdleNames(f, {});
-    await f.page.locator('#more-channels-btn').click();
-    await f.page.locator('#player-name-overlay').waitFor({ state: 'visible' });
-    await assertIdleNames(f, {});
-    assert.deepEqual(await f.page.locator('.player-name-cell').evaluateAll(cells =>
-        Object.fromEntries(cells.map(node => [node.dataset.playerKey, node.querySelector('.player-name-label').textContent]))), names);
-    await f.page.locator('#more-channels-btn').click();
-    await button.click(); await checkbox.check(); await f.page.keyboard.press('Escape');
+    const watch = f.page.locator('#more-channels-btn'), overlay = f.page.locator('#player-name-overlay');
+    assert.equal(await checkbox.isChecked(), true);
+    await assertIdleNames(f, names);
+    async function checkCenter(visible) {
+        const labels = await overlay.locator('.player-name-cell').evaluateAll(cells => cells.map(cell => {
+            const label = cell.querySelector('.player-name-label'), rect = label.getBoundingClientRect(), style = getComputedStyle(label);
+            return { key: cell.dataset.playerKey, name: label.textContent,
+                painted: rect.width > 0 && rect.height > 0 && style.visibility === 'visible' && Number(style.opacity) > 0 };
+        }));
+        assert.deepEqual(Object.fromEntries(labels.map(item => [item.key, item.name])), names);
+        assert.deepEqual(labels.filter(item => item.painted).map(item => item.key).sort(), visible ? [...keys].sort() : []);
+    }
+    for (const enabled of [true, false, true]) {
+        await button.click();
+        await checkbox.setChecked(enabled);
+        await f.page.keyboard.press('Escape');
+        await watch.click(); await overlay.waitFor({ state: 'visible' });
+        await assertIdleNames(f, enabled ? names : {});
+        await checkCenter(!enabled);
+        if (enabled) {
+            await f.page.evaluate(() => document.documentElement.removeAttribute('data-player-names'));
+            await checkCenter(false);
+            await f.page.evaluate(() => { document.documentElement.dataset.playerNames = 'true'; });
+        }
+        await f.page.locator('#channel-options .channel-option-cell').filter({ hasText: names[keys[2]] }).hover();
+        const highlighted = overlay.locator('.player-name-cell[data-player-highlighted]');
+        await highlighted.waitFor({ state: 'visible' });
+        assert.equal(await highlighted.getAttribute('data-player-key'), keys[2]);
+        assert.notEqual(await highlighted.evaluate(node => getComputedStyle(node).boxShadow), 'none');
+        // The playback controller owns a separate visibility flag. It takes
+        // precedence while open and hands the same selection layer back.
+        await f.page.evaluate(() => document.documentElement.setAttribute('data-umininn-player-controls-open', ''));
+        await checkCenter(true);
+        await f.page.evaluate(() => document.documentElement.removeAttribute('data-umininn-player-controls-open'));
+        await checkCenter(!enabled);
+        assert.equal(await highlighted.getAttribute('data-player-key'), keys[2]);
+        await watch.click(); await overlay.waitFor({ state: 'hidden' });
+    }
     await assertIdleNames(f, names);
     await t.test('Escape dismisses the foreground name menu before completing the enlargement editor', async () => {
         const corner = f.page.locator('.player-window-enlarge-corner[data-enlarge-corner="se"]:not([hidden])').first();

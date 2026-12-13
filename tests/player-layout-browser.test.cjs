@@ -925,10 +925,14 @@ async function waitNames(f,count=5){
     await f.page.waitForFunction(count=>{
         const layer=document.getElementById('player-name-overlay');if(!layer||layer.hidden)return false;
         const cells=Array.from(layer.querySelectorAll('.player-name-cell'));if(cells.length!==count)return false;
+        const root=document.documentElement;
+        const centerVisible=root.dataset.playerNames==='false'||root.hasAttribute('data-umininn-player-controls-open');
         return cells.every(cell=>{
             const entry=activePlayers.get(cell.dataset.playerKey),label=cell.querySelector('.player-name-label');if(!entry||label.textContent!==entry.channel.name)return false;
             const actual=getPlayerElement(entry).getBoundingClientRect(),overlay=cell.getBoundingClientRect(),badge=label.getBoundingClientRect();
-            return ['left','top','right','bottom'].every(side=>Math.abs(actual[side]-overlay[side])<.65)&&
+            if(!['left','top','right','bottom'].every(side=>Math.abs(actual[side]-overlay[side])<.65))return false;
+            if(!centerVisible)return label.getClientRects().length===0;
+            return badge.width>0&&badge.height>0&&
                 Math.abs((badge.left+badge.right-actual.left-actual.right)/2)<.65&&Math.abs((badge.top+badge.bottom-actual.top-actual.bottom)/2)<.65;
         });
     },count);
@@ -947,6 +951,7 @@ function assertNameGeometry(value){
 
 test('channel-name overlays follow the real menu lifecycle and native/iframe center clicks pass through without changing media',{skip:!enabled,timeout:30000},async t=>{
     if(!optional(t))return;const f=await fixture(t,{width:1300,height:1000}),before=await snapshot(f);
+    await f.page.evaluate(()=>{document.documentElement.dataset.playerNames='false'});
     assert.equal((await nameGeometry(f)).hidden,true);
     await f.page.locator('#more-channels-btn').click();assertNameGeometry(await waitNames(f));
     const nativePoint=await f.page.evaluate(()=>{
@@ -972,6 +977,7 @@ test('channel-name overlays follow the real menu lifecycle and native/iframe cen
 
 test('channel-name centers track enlarged sizes, same-pane swaps, reset and mobile resize using the actual player bounds',{skip:!enabled,timeout:30000},async t=>{
     if(!optional(t))return;const f=await fixture(t,{width:1300,height:1000}),before=await snapshot(f),keys=await f.page.evaluate(()=>fixture.keys);
+    await f.page.evaluate(()=>{document.documentElement.dataset.playerNames='false'});
     await f.page.evaluate(key=>{enlargePlayer(key);enlargePlayer(key)},keys[0]);await waitSpan(f,keys[0],3);
     await f.page.locator('#more-channels-btn').click();const initial=await waitNames(f);assertNameGeometry(initial);
     const pane=await f.page.evaluate(()=>{const r=document.getElementById('multi-stream-container').getBoundingClientRect();return [r.width,r.height]});
@@ -987,6 +993,7 @@ test('channel-name centers track enlarged sizes, same-pane swaps, reset and mobi
 
 test('channel-name text is safely renamed without rebuilding players and follows asynchronous error-node replacement',{skip:!enabled,timeout:30000},async t=>{
     if(!optional(t))return;const f=await fixture(t,{width:1300,height:1000}),before=await snapshot(f);
+    await f.page.evaluate(()=>{document.documentElement.dataset.playerNames='false'});
     await f.page.locator('#more-channels-btn').click();await waitNames(f);
     const longName='<img src="x" onerror="window.nameFixtureXss=1"> & 「台名」 '+ '繁體 🎮 '.repeat(180);
     await f.page.evaluate(name=>{channels[0]={...channels[0],name};pruneActivePlayers()},longName);
@@ -4052,9 +4059,12 @@ test('playback-controls menu dismisses on outside pointer input while preserving
 test('pointer opening either real menu closes the other owner without replaying, muting or losing the newly opened menu',{skip:!enabled,timeout:30000},async t=>{
     if(!optional(t))return;const f=await fixture(t,{width:1200,height:800,viewport:{width:1800,height:1000},audioUserscript:true}),before=await snapshot(f);
     const selection=f.page.locator('#more-channels-btn'),controls=f.page.locator('#umininn-player-control-host #toggle');
-    for(let iteration=0;iteration<2;iteration++){
+    for(const pinned of [true,false]){
+        await f.page.evaluate(value=>{document.documentElement.dataset.playerNames=String(value)},pinned);
         await selection.click();await selectionMenuOpen(f,true);await controlsMenuOpen(f,false);await waitNames(f);
+        assert.equal(await f.page.locator('.player-name-label:visible').count(),pinned?0:5);
         await controls.click();await selectionMenuOpen(f,false);await controlsMenuOpen(f,true);await waitNames(f);
+        assert.equal(await f.page.locator('.player-name-label:visible').count(),5,'playback controls retain their centered names');
     }
     await selection.click();await selectionMenuOpen(f,true);await controlsMenuOpen(f,false);await selection.click();await selectionMenuOpen(f,false);await waitMenuHover(f);
     assert.equal((await nameGeometry(f)).hidden,true);await assertContinuity(f,before);

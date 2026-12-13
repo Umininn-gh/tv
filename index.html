@@ -813,7 +813,7 @@
         .player-window-cell[data-hovered="true"] > .player-window-move:disabled,
         .player-window-cell:has(button:focus-visible) > .player-window-move:disabled { opacity: .3; }
 
-        /* 選台或播放控制開啟時顯示台名；覆蓋層不攔截播放器操作。 */
+        /* 看更台、書籤和播放控制共用台名及高亮層。 */
         #player-name-overlay {
             position: absolute;
             inset: 0;
@@ -847,6 +847,11 @@
             overflow: hidden;
             text-shadow: 0 1px 3px #000;
             pointer-events: none;
+        }
+
+        /* 左上角已顯示台名時，只有播放控制需要中央台名。保留格位高亮。 */
+        html:not([data-player-names="false"]):not([data-umininn-player-controls-open]) #player-name-overlay .player-name-label {
+            display: none;
         }
 
         /* Paint outside iframe stacking/containment, including SDK wrappers. */

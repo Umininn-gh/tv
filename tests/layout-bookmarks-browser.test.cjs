@@ -259,6 +259,10 @@ async function assertPlayerNamesHidden(f) {
     assert.equal(await f.page.locator('#player-name-overlay').isVisible(), false);
 }
 
+async function setPinnedNames(f, value) {
+    await f.page.evaluate(enabled => { document.documentElement.dataset.playerNames = String(enabled); }, value);
+}
+
 test('capture uses authoritative visual order and enlarged geometry while leaving uncommitted channel selections alone', browserCase, async t => {
     const f = await fixture(t), keys = await f.page.evaluate(() => fixture.keys()), before = await remember(f);
     const snapshot = await f.page.evaluate(keys => {
@@ -347,6 +351,7 @@ test('missing channels are reported, removed enlarged focus becomes normal, and 
 
 test('bookmark menu and channel menu close one another, Escape returns focus, and inactivity closes without changing players', browserCase, async t => {
     const f = await fixture(t), before = await remember(f);
+    await setPinnedNames(f, false);
     await f.page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
     await f.page.clock.pauseAt(new Date('2026-01-01T00:00:01Z'));
     await assertPlayerNamesHidden(f);
@@ -403,8 +408,41 @@ test('bookmark menu and channel menu close one another, Escape returns focus, an
     await assertContinuity(f, before);
 });
 
+test('bookmark and channel menus suppress duplicate names while keeping the highlight layer and playback names', browserCase, async t => {
+    const f = await fixture(t), before = await remember(f);
+    const overlay = f.page.locator('#player-name-overlay');
+    const controls = open => f.page.evaluate(value => document.documentElement.toggleAttribute('data-umininn-player-controls-open', value), open);
+    async function assertSuppressed() {
+        await overlay.waitFor({ state: 'visible' });
+        assert.equal(await overlay.locator('.player-name-cell:visible').count(), 4, 'the highlight cells stay mounted');
+        assert.equal(await overlay.locator('.player-name-label').count(), 4);
+        assert.equal(await overlay.locator('.player-name-label:visible').count(), 0);
+    }
+    for (const selector of ['#layout-bookmarks-btn', '#more-channels-btn']) {
+        const trigger = f.page.locator(selector);
+        await trigger.click();
+        // The first open uses the default before any explicit preference.
+        await assertSuppressed();
+        await setPinnedNames(f, false);
+        await assertPlayerNames(f);
+        await setPinnedNames(f, true);
+        await assertSuppressed();
+        await controls(true);
+        await assertPlayerNames(f);
+        await controls(false);
+        await assertSuppressed();
+        await controls(true);
+        await trigger.click();
+        await assertPlayerNames(f);
+        await controls(false);
+        await assertPlayerNamesHidden(f);
+    }
+    await assertContinuity(f, before);
+});
+
 test('bookmark and playback controls independently retain channel names until both menus close', browserCase, async t => {
     const f = await fixture(t), before = await remember(f);
+    await setPinnedNames(f, false);
     await f.page.evaluate(() => document.documentElement.setAttribute('data-umininn-player-controls-open', ''));
     await assertPlayerNames(f);
     await f.page.locator('#layout-bookmarks-btn').click();
@@ -423,6 +461,7 @@ test('bookmark and playback controls independently retain channel names until bo
 
 test('bookmark names follow asynchronous rename, added and removed live tiles and resized geometry without reloading retained media', browserCase, async t => {
     const f = await fixture(t), keys = await f.page.evaluate(() => fixture.keys());
+    await setPinnedNames(f, false);
     const before = await remember(f, keys.slice(0, 3)), navigations = [...f.navigations];
     const renders = await f.page.evaluate(() => fixture.rendered);
     await f.page.locator('#layout-bookmarks-btn').click();
@@ -470,6 +509,7 @@ test('bookmark names follow asynchronous rename, added and removed live tiles an
 
 test('bookmark menu dismisses on repeated foreign player clicks without consuming input or changing playback', browserCase, async t => {
     const f = await fixture(t, { viewport: { width: 1800, height: 1000 } }), before = await remember(f);
+    await setPinnedNames(f, false);
     const navigations = [...f.navigations], trigger = f.page.locator('#layout-bookmarks-btn');
     for (const frame of f.frames) await frame.evaluate(() => {
         // Browser-native media hit targets can consume DOM pointer events; a
