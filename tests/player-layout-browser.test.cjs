@@ -1739,11 +1739,13 @@ function assertEditorPlacement(before,after,key,targetKey){
     assert.deepEqual(spans(after),spans(before));assertGeometry(after);
 }
 
-test('direction controls hide boundary and empty-tail sides, swap the touching cell once and retain native/iframe playback',{skip:!enabled,timeout:30000},async t=>{
+test('direction controls follow centered last-row neighbors, swap the touching cell once and retain native/iframe playback',{skip:!enabled,timeout:30000},async t=>{
     if(!optional(t))return;const f=await fixture(t,{width:1200,height:800}),keys=await f.page.evaluate(()=>fixture.keys),before=await snapshot(f);
     await fixedDirectionGrid(f);
     assert.deepEqual(await directionVisibility(f,keys[0]),{up:false,down:true,left:false,right:true});
-    assert.deepEqual(await directionVisibility(f,keys[2]),{up:false,down:false,left:true,right:false},'empty final slot cannot become a down or wrapped-right neighbor');
+    assert.deepEqual(await directionVisibility(f,keys[2]),{up:false,down:true,left:true,right:false});
+    assert.deepEqual((await directionTargets(f,keys[2])).down,[keys[4]],'the centered final tile touches half of the rightmost tile');
+    assert.deepEqual((await directionTargets(f,keys[4])).up.sort(),[keys[1],keys[2]].sort());
     assert.deepEqual(await directionVisibility(f,keys[4]),{up:true,down:false,left:true,right:false},'the last filled cell cannot swap with an empty cell');
     const expected=[...keys];
     for(const [direction,a,b]of [['right',0,1],['down',1,4],['up',4,1],['left',1,0]]){
@@ -1752,7 +1754,7 @@ test('direction controls hide boundary and empty-tail sides, swap the touching c
             const start=await button.boundingBox();await f.page.mouse.down();const held=await button.boundingBox();
             for(const side of ['x','y','width','height'])assert.ok(Math.abs(start[side]-held[side])<.1,'the global active-button scale cannot move a tiny directional hit target');
             await f.page.mouse.up();await waitWindowGeometry(f);
-        }else await clickDirection(f,keys[0],direction);
+        }else await clickDirection(f,keys[0],direction,expected[b]);
         [expected[a],expected[b]]=[expected[b],expected[a]];
         assert.deepEqual(await f.page.evaluate(()=>fixture.order()),expected);assert.equal((await geometry(f)).opened,false);
         assert.equal(await f.page.evaluate(()=>activePlayers.size),5);assert.equal(await f.page.evaluate(()=>playerLayoutState.focus),null);
@@ -1905,7 +1907,8 @@ test('direction controls repeat one-cell moves to each boundary and handle a par
     await t.test('partial final strip',async st=>{
         const f=await fixture(st,{width:1500,height:1000,players:15}),keys=await f.page.evaluate(()=>getPlayerPositionKeys()),before=await snapshot(f);
         const key=keys[4],focus={key,row:1,column:1,span:3};await fixedDirectionGrid(f,{columns:5,focus,order:keys});
-        const targets=(await directionTargets(f,key)).down;assert.equal(targets.length,2,'only the occupied parts of the lower edge have arrows');
+        const targets=(await directionTargets(f,key)).down;
+        assert.deepEqual([...targets].sort(),keys.slice(-3).sort(),'the three centered tiles occupy the full lower edge of the enlarged player');
         const start=await geometry(f);await clickDirection(f,key,'down',targets[1]);assertDirectionStep(start,await geometry(f),key,'down');
         assert.equal((await geometry(f)).layout.items.length,15);assert.equal(await directionButton(f,key,'down').count(),0);
         assertFits(await f.page.evaluate(()=>fixture.grid()));await assertContinuity(f,before);
@@ -1951,7 +1954,7 @@ test('direction controls on foreign-frame players preserve hover handoff, docume
     await fixedDirectionGrid(f);for(const frame of f.frames)await frame.evaluate(()=>{window.fixtureDirectionMediaClicks=0;fixtureMedia[0].video.addEventListener('click',()=>fixtureDirectionMediaClicks++)});
     const expected=[...keys];
     for(const [index,direction,a,b]of [[2,'left',2,1],[3,'up',3,0],[2,'down',1,4],[3,'right',0,1]]){
-        await clickDirection(f,keys[index],direction);[expected[a],expected[b]]=[expected[b],expected[a]];
+        await clickDirection(f,keys[index],direction,expected[b]);[expected[a],expected[b]]=[expected[b],expected[a]];
         assert.deepEqual(await f.page.evaluate(()=>fixture.order()),expected);assert.equal((await geometry(f)).opened,false);
     }
     assert.deepEqual(await Promise.all(f.frames.map(frame=>frame.evaluate(()=>fixtureDirectionMediaClicks))),[0,0],'parent control input cannot also click the foreign media');

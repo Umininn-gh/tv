@@ -374,7 +374,7 @@ test('name checkbox defaults on and retains either preference across real page l
     await openAV(page);
     await assertNames(page, true);
     for (const value of [false, true]) {
-        await page.locator(avPanel).getByRole('checkbox', { name: /台名/ }).click();
+        await page.locator(avPanel).getByRole('checkbox', { name: '常駐台名', exact: true }).click();
         await assertNames(page, value);
         assert.equal(await page.evaluate(() => localStorage.getItem('umininn.playerNames')), String(value));
         assert.equal(await page.locator(avPanel).isVisible(), true, 'changing a preference leaves audio available');

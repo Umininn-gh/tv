@@ -2907,6 +2907,52 @@ function initialPlayerChannel(frame) {
     function blocked() {
         return suspended || Boolean(document.fullscreenElement || document.webkitFullscreenElement) || Boolean(editor && !editor.hidden);
     }
+    // Use the same local coordinates as the buttons. Measuring rendered
+    // labels on hover would force another layout pass for every player.
+    function layoutWindowName(label, channelName, rect, cornerSize, leftCount, toolbarCount, arrows) {
+        if (label.textContent !== channelName) label.textContent = channelName;
+        const height = Math.min(18, Math.floor(rect.height) - 3);
+        label.hidden = !channelName.trim() || rect.width < 24 || height < 14;
+        if (label.hidden) return;
+
+        // Mirror the larger margin so unequal button counts never shift the
+        // name. Reserve two glyphs on the top row, or one as a last resort.
+        const margin = Math.max(3 + leftCount * (cornerSize + 3), 6 + toolbarCount * cornerSize);
+        const topRow = { top: 3, width: rect.width - 2 * margin };
+        const lowerRow = { top: cornerSize + 5, width: rect.width - 6 };
+        const lowerBottom = lowerRow.top + height;
+        if (lowerBottom > rect.height) lowerRow.width = 0;
+        else if (cornerSize >= 12 && lowerBottom > rect.height - 13) {
+            // Clear the lower L-shaped shortcuts (at most 12px per side).
+            lowerRow.width = rect.width - 26;
+        }
+        const preferred = topRow.width >= 30 || topRow.width >= lowerRow.width ? topRow : lowerRow;
+        for (const arrow of arrows) {
+            const { x, size } = arrow;
+            const available = 2 * Math.abs(x - rect.width / 2) - size - 4;
+            // Keep an up arrow aligned with its neighbor. Move it down only
+            // within its half and only if no other button occupies that space.
+            const below = preferred.top + height + 2;
+            if (arrow.up && preferred.width >= 18 && available < preferred.width &&
+                arrow.top < preferred.top + height + 1 && arrow.top + size + 1 > preferred.top &&
+                below + size < rect.height / 2 && !arrows.some(other => other !== arrow &&
+                    Math.abs(other.x - x) < (other.size + size) / 2 + 1 &&
+                    other.top < below + size + 1 && other.top + other.size + 1 > below)) {
+                arrow.top = below;
+                arrow.up.style.top = `${below}px`;
+            }
+            for (const row of [topRow, lowerRow]) {
+                if (arrow.top < row.top + height + 1 && arrow.top + size + 1 > row.top) {
+                    row.width = Math.min(row.width, available);
+                }
+            }
+        }
+        const row = topRow.width >= 30 || topRow.width >= lowerRow.width ? topRow : lowerRow;
+        label.style.setProperty('--name-height', `${height}px`);
+        label.style.setProperty('--name-toolbar-top', `${row.top}px`);
+        label.style.setProperty('--name-toolbar-width', `${Math.max(0, row.width)}px`);
+        label.style.setProperty('--name-toolbar-display', row.width < 18 ? 'none' : 'block');
+    }
     function audioFocusAvailable() {
         return document.documentElement.hasAttribute('data-umininn-player-userscript') &&
             document.documentElement.hasAttribute('data-umininn-player-audio-focus-ready');
@@ -3095,14 +3141,7 @@ function initialPlayerChannel(frame) {
                 const label = `進入放大模式：${name}`;
                 button.title = label; button.setAttribute('aria-label', label);
             }
-            const nameLeft = 3 + leftCount * (cornerSize + 3);
-            const nameWidth = Math.max(0, rect.width - nameLeft - toolbarCount * cornerSize - 6);
-            if (cell.nameLabel.textContent !== channelName) cell.nameLabel.textContent = channelName;
-            cell.nameLabel.hidden = !channelName.trim() || rect.width < 18 || rect.height < 12;
-            // Only the hover/focus toolbar needs to reserve room for shortcuts.
-            cell.nameLabel.style.setProperty('--name-toolbar-left', `${nameLeft}px`);
-            cell.nameLabel.style.setProperty('--name-toolbar-width', `${nameWidth}px`);
-            cell.nameLabel.style.setProperty('--name-toolbar-display', nameWidth < 12 ? 'none' : 'block');
+            const arrows = [];
             const source = geometryItems.get(key);
             const targets = new Set();
             for (const [direction, label] of Object.entries(directions)) {
@@ -3142,12 +3181,16 @@ function initialPlayerChannel(frame) {
                     if (vertical) {
                         const center = (start + end) / 2 - rect.left;
                         button.style.left = `${center}px`;
-                        // Keep the arrow aligned with its target, moving inward
-                        // only when its hit area would overlap a corner control.
                         if (direction === 'up') {
                             const overlapsCorner = center < (leftCount > 1 ? leftCount * cornerSize + leftWidthGaps + 10 : 28) || center > rect.width - (toolbarCount * cornerSize + 10);
-                            button.style.top = `${inset(rect.height, overlapsCorner)}px`;
-                        } else button.style.bottom = `${inset(rect.height, center < 28 || center > rect.width - 28)}px`;
+                            const top = inset(rect.height, overlapsCorner);
+                            button.style.top = `${top}px`;
+                            arrows.push({ x: center, top, size, up: button });
+                        } else {
+                            const bottom = inset(rect.height, center < 28 || center > rect.width - 28);
+                            button.style.bottom = `${bottom}px`;
+                            arrows.push({ x: center, top: rect.height - bottom - size, size });
+                        }
                     } else {
                         let center = (start + end) / 2 - rect.top;
                         const inward = center < 28 || center > rect.height - 28;
@@ -3155,10 +3198,14 @@ function initialPlayerChannel(frame) {
                             center = Math.min(rect.height - size / 2 - 3, cornerSize + 4 + size / 2);
                         }
                         button.style.top = `${center}px`;
-                        button.style[direction] = `${inset(rect.width, inward)}px`;
+                        const offset = inset(rect.width, inward);
+                        button.style[direction] = `${offset}px`;
+                        const x = offset + size / 2;
+                        arrows.push({ x: direction === 'left' ? x : rect.width - x, top: center - size / 2, size });
                     }
                 }
             }
+            layoutWindowName(cell.nameLabel, channelName, rect, cornerSize, leftCount, toolbarCount, arrows);
             for (const [identity, button] of cell.directionButtons) if (!targets.has(identity)) {
                 const focused = document.activeElement === button;
                 button.remove(); cell.directionButtons.delete(identity);

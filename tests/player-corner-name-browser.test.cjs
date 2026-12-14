@@ -36,12 +36,38 @@ async function nameState(f, key, action) {
             return { left: value.left, right: value.right, top: value.top, bottom: value.bottom, width: value.width, height: value.height }; };
         const style = getComputedStyle(name), bounds = name.getBoundingClientRect();
         const hit = bounds.width > 0 ? document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2) : null;
-        return { text: name.textContent, title: button.title, hidden: name.hidden, name: rect(name), button: rect(button),
-            toolbar: rect(node.querySelector('.player-window-buttons')), tile: rect(node),
+        // Compare painted controls in the same coordinate space, including
+        // variable numbers of direction arrows along an enlarged tile.
+        const controls = [...node.children].filter(element => {
+            const style = getComputedStyle(element);
+            return element.matches('button,.player-window-buttons') && element.getClientRects().length &&
+                style.visibility === 'visible' && Number(style.opacity) > 0;
+        }).map(element => ({ action: element.dataset.playerAction || 'toolbar', ...rect(element) }));
+        return { text: name.textContent, title: button.title, hidden: name.hidden, name: rect(name), controls, tile: rect(node),
+            keyboard: button.matches(':focus-visible'), hovered: node.dataset.hovered === 'true',
             pointerEvents: style.pointerEvents, opacity: Number(style.opacity), overflow: style.overflow,
             textOverflow: style.textOverflow, whiteSpace: style.whiteSpace, scrollWidth: name.scrollWidth,
             hitName: Boolean(hit?.closest('.player-window-name')) };
     }, action);
+}
+
+function assertTopCenter(state, { compact = false, allowHidden = false } = {}) {
+    const { name, tile, controls } = state;
+    assert.equal(state.pointerEvents, 'none'); assert.equal(state.hitName, false);
+    if (allowHidden && !name.width && !name.height) return;
+    assert.ok(!state.hidden && name.width > 0 && name.height > 0 && state.opacity > 0, JSON.stringify(state));
+    assert.ok(Math.abs((name.left + name.right - tile.left - tile.right) / 2) < .55, 'centered within the whole tile, including asymmetric controls');
+    assert.ok(name.left >= tile.left && name.right <= tile.right && name.top >= tile.top && name.bottom <= tile.bottom);
+    const offset = name.top - tile.top;
+    if (compact && offset > 3.5) {
+        const toolbar = controls.find(control => control.action === 'toolbar');
+        assert.ok(toolbar && name.top >= toolbar.bottom && name.top <= toolbar.bottom + 4, JSON.stringify(state));
+    } else assert.ok(Math.abs(offset - 3) < .55, 'aligned with top shortcuts');
+    for (const control of controls) {
+        assert.ok(name.right <= control.left + .05 || name.left >= control.right - .05 ||
+            name.bottom <= control.top + .05 || name.top >= control.bottom - .05,
+            'a visible name must clear ' + control.action + ': ' + JSON.stringify(state));
+    }
 }
 
 // Opacity is significant: the hover labels and controls can keep their
@@ -59,7 +85,8 @@ async function assertIdleNames(f, expected) {
             const names = [...cell.querySelectorAll('.player-window-name')].filter(painted).map(label => {
                 const rect = label.getBoundingClientRect();
                 return { text: label.textContent, children: label.childElementCount, pointer: getComputedStyle(label).pointerEvents,
-                    x: rect.left - tile.left, y: rect.top - tile.top, fits: rect.right <= tile.right && rect.bottom <= tile.bottom };
+                    centered: Math.abs((rect.left + rect.right - tile.left - tile.right) / 2) < .55,
+                    y: rect.top - tile.top, fits: rect.left >= tile.left && rect.right <= tile.right && rect.bottom <= tile.bottom };
             });
             const controls = [...cell.children].filter(node => node.matches('.player-window-buttons,button') && painted(node));
             return { key: cell.dataset.playerKey, names, controls: controls.map(node => node.className) };
@@ -68,7 +95,7 @@ async function assertIdleNames(f, expected) {
     assert.ok(evidence.length > 0);
     for (const { key, names, controls } of evidence) {
         assert.deepEqual(controls, [], key + ' never pins a control with the name');
-        assert.deepEqual(names, expected[key] ? [{ text: expected[key], children: 0, pointer: 'none', x: 3, y: 3, fits: true }] : [], key);
+        assert.deepEqual(names, expected[key] ? [{ text: expected[key], children: 0, pointer: 'none', centered: true, y: 3, fits: true }] : [], key);
     }
     assert.deepEqual(evidence.filter(item => item.names.length).map(item => item.key).sort(), Object.keys(expected).sort());
 }
@@ -90,9 +117,8 @@ test('the persistent preference affects only idle names on native and embedded p
             await settled(f);
             const state = await nameState(f, keys[0], 'promote-top-right');
             assert.equal(await label(f, keys[0]).count(), 1, 'hover reuses the same label');
-            assert.equal(state.text, names[keys[0]]); assert.ok(state.opacity > 0 && state.name.width > 0);
-            assert.ok(state.name.left >= state.button.right && state.name.right <= state.toolbar.left);
-            assert.equal(state.pointerEvents, 'none'); assert.equal(state.hitName, false);
+            assert.equal(state.text, names[keys[0]]); assert.equal(state.hovered, true);
+            assertTopCenter(state);
             await assertIdleNames(f, enabled ? names : {});
         }
         assert.deepEqual(await geometry(f), initial);
@@ -100,7 +126,7 @@ test('the persistent preference affects only idle names on native and embedded p
     });
 });
 
-test('the actual toolbar checkbox switches channel selection between corner and center names without losing highlights', browserCase, async t => {
+test('the actual toolbar checkbox switches channel selection between top and center names without losing highlights', browserCase, async t => {
     const f = await setup(t); if (!f) return;
     const read = (migrated, legacy) => {
         const source = path.join(__dirname, '../site', migrated);
@@ -121,6 +147,7 @@ test('the actual toolbar checkbox switches channel selection between corner and 
     const button = f.page.locator('#topbar-av-btn'), checkbox = f.page.locator('#show-player-names');
     const watch = f.page.locator('#more-channels-btn'), overlay = f.page.locator('#player-name-overlay');
     assert.equal(await checkbox.isChecked(), true);
+    assert.equal(await checkbox.evaluate(node => node.labels[0].textContent.trim()), '常駐台名');
     await assertIdleNames(f, names);
     async function checkCenter(visible) {
         const labels = await overlay.locator('.player-name-cell').evaluateAll(cells => cells.map(cell => {
@@ -207,7 +234,7 @@ test('the initial OK frame shows only a matched channel name and responds to del
     assert.deepEqual(f.errors, []); assert.deepEqual(f.blocked, []);
 });
 
-test('corner names sit after the current heart or swap shortcut with and without userscript sound controls', browserCase, async t => {
+test('top names remain centered beside the current heart or swap shortcut with and without sound controls', browserCase, async t => {
     for (const audioUserscript of [false, true]) await t.test(audioUserscript ? 'sound controls' : 'no userscript', async st => {
         const f = await setup(st, { audioUserscript }); if (!f) return;
         const { keys } = await fixed(f), before = await snapshot(f);
@@ -216,9 +243,8 @@ test('corner names sit after the current heart or swap shortcut with and without
         const names = await activeNames(f);
         let state = await nameState(f, keys[4], 'promote-top-right');
         assert.equal(state.text, names[keys[4]]); assert.ok(state.title.includes(state.text));
-        assert.ok(state.name.left >= state.button.right && state.name.right <= state.toolbar.left);
-        assert.ok(state.name.width > 0 && state.name.height > 0 && state.opacity > 0);
-        assert.equal(state.pointerEvents, 'none'); assert.equal(state.hitName, false);
+        assert.equal(state.keyboard, true);
+        assertTopCenter(state);
         if (audioUserscript) await capture(f, keys[4], 'normal');
         await actualMouseWindowAction(f, keys[4], 'promote-top-right'); await settled(f);
         assert.deepEqual(await visibleNames(f), [...keys].sort(), 'the enlarged player keeps its corner name too');
@@ -226,18 +252,16 @@ test('corner names sit after the current heart or swap shortcut with and without
         await cell(f, keys[4]).locator(`[data-player-action="${largeAction}"]`).focus();
         state = await nameState(f, keys[4], largeAction);
         assert.equal(state.text, names[keys[4]]); assert.equal(state.hidden, false);
-        assert.ok(state.name.left >= state.button.right && state.name.right <= state.toolbar.left);
-        assert.ok(state.name.width > 0 && state.name.height > 0 && state.opacity > 0);
-        assert.equal(state.pointerEvents, 'none'); assert.equal(state.hitName, false);
+        assertTopCenter(state);
         await cell(f, keys[0]).locator('[data-player-action="swap-focus"]').focus();
         state = await nameState(f, keys[0], 'swap-focus');
         assert.equal(state.text, names[keys[0]]);
-        assert.ok(state.name.left >= state.button.right && state.name.right <= state.toolbar.left);
+        assertTopCenter(state);
         await assertAudioContinuity(f, before);
     });
 });
 
-test('enlarged corner names remain with the live player through ordinary growth, shrink and main swaps', browserCase, async t => {
+test('enlarged names remain centered on the live player through ordinary growth, shrink and main swaps', browserCase, async t => {
     const f = await setup(t, { audioUserscript: true }); if (!f) return;
     const { keys } = await fixed(f), before = await snapshot(f);
     const names = await activeNames(f);
@@ -248,9 +272,7 @@ test('enlarged corner names remain with the live player through ordinary growth,
         await f.page.keyboard.press('Tab'); await cell(f, key).locator('[data-player-action="audio-focus"]').focus();
         const state = await nameState(f, key, 'audio-focus');
         assert.equal(state.text, names[key]); assert.equal(state.hidden, false);
-        assert.ok(state.opacity > 0 && state.name.width > 0);
-        assert.ok(state.name.left >= state.button.right && state.name.right <= state.toolbar.left);
-        assert.equal(state.pointerEvents, 'none'); assert.equal(state.hitName, false);
+        assertTopCenter(state);
         for (const peer of keys) assert.equal(await label(f, peer).textContent(), names[peer], 'labels follow channel identity, not its old slot');
     }
     await actualMouseWindowAction(f, keys[2], 'enlarge'); await settled(f); await checkLarge(keys[2], 2);
@@ -263,7 +285,7 @@ test('enlarged corner names remain with the live player through ordinary growth,
     await assertAudioContinuity(f, before);
 });
 
-test('long corner names ellipsize inside the free toolbar gap and do not intercept player or control hit targets', browserCase, async t => {
+test('long names ellipsize symmetrically and do not intercept player or control hit targets', browserCase, async t => {
     const f = await setup(t, { audioUserscript: true }); if (!f) return;
     const { keys } = await fixed(f), before = await snapshot(f), key = keys[0];
     const name = '很長的直播台名稱 <b> 純文字 '.repeat(12).trim();
@@ -278,8 +300,7 @@ test('long corner names ellipsize inside the free toolbar gap and do not interce
     const state = await nameState(f, key, 'promote-top-right');
     assert.equal(state.text, name); assert.equal(state.whiteSpace, 'nowrap'); assert.equal(state.overflow, 'hidden');
     assert.equal(state.textOverflow, 'ellipsis'); assert.ok(state.scrollWidth > state.name.width);
-    assert.ok(state.name.left >= state.button.right && state.name.right <= state.toolbar.left);
-    assert.equal(state.pointerEvents, 'none'); assert.equal(state.hitName, false);
+    assertTopCenter(state);
     const hits = await cell(f, key).evaluate(node => ['move', 'audio-focus', 'promote-top-right', 'enlarge', 'close'].map(action => {
         const button = node.querySelector(`[data-player-action="${action}"]`), r = button.getBoundingClientRect();
         return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('button') === button;
@@ -290,7 +311,67 @@ test('long corner names ellipsize inside the free toolbar gap and do not interce
     await assertContinuity(f, before);
 });
 
-test('corner names refresh metadata without replacing labels, animating, capturing audio or touching media', browserCase, async t => {
+test('a centered name clears all four arrows and inward corners on hover and keyboard focus after resizing', browserCase, async t => {
+    const f = await setup(t, { players: 9 }); if (!f) return;
+    const before = await snapshot(f);
+    await f.page.evaluate(() => {
+        document.getElementById('multi-stream-container-wrapper').style.padding = '0';
+        document.getElementById('multi-stream-container').style.border = '0';
+        channels[4] = { ...channels[4], name: '長台名'.repeat(50) };
+        pruneActivePlayers();
+    });
+    for (const [width, height] of [[1201, 803], [248, 386], [248, 110], [1200, 800]]) {
+        const compact = width < 300, short = height < 200;
+        await f.page.locator('#more-channels-btn').focus();
+        await f.page.evaluate(([w, h]) => fixture.resize(w, h), [width, height]);
+        await f.page.waitForTimeout(240);
+        const { keys } = await fixed(f, 3), key = keys[4];
+        await assertIdleNames(f, await activeNames(f));
+        const tile = await cell(f, key).boundingBox();
+        for (const keyboard of [false, true]) {
+            if (keyboard) {
+                await f.page.mouse.move(1990, 1290);
+                await f.page.keyboard.press('Tab'); await heart(f, key).focus();
+            } else {
+                await f.page.mouse.move(tile.x + tile.width / 2, tile.y + tile.height / 2, { steps: 6 });
+                await f.page.waitForFunction(key => [...document.querySelectorAll('.player-window-cell')].some(node =>
+                    node.dataset.playerKey === key && node.dataset.hovered === 'true'), key);
+            }
+            await settled(f);
+            const state = await nameState(f, key, 'promote-top-right');
+            assert.equal(state.hovered, !keyboard);
+            if (keyboard) assert.equal(state.keyboard, true);
+            for (const action of ['swap-up', 'swap-down', 'swap-left', 'swap-right']) {
+                assert.ok(state.controls.some(control => control.action === action), action + ' stays available');
+            }
+            if (!short && !keyboard) assert.equal(state.controls.filter(control => control.action === 'enlarge-mode').length, 4);
+            assertTopCenter(state, { compact, allowHidden: short });
+            if (compact && !short) assert.ok(state.name.top > state.tile.top + 3.5, 'the narrow inner tile has room on a second row');
+            if (state.name.width) {
+                assert.equal(state.textOverflow, 'ellipsis'); assert.ok(state.scrollWidth > state.name.width);
+            }
+            if (!keyboard && !short) await capture(f, key, 'interior-' + width);
+            await f.page.evaluate(() => document.documentElement.setAttribute('data-umininn-player-controls-open', ''));
+            const center = f.page.locator(`.player-name-cell[data-player-key=${JSON.stringify(key)}] .player-name-label`);
+            await center.waitFor({ state: 'visible' });
+            const badge = await center.boundingBox(), top = await label(f, key).boundingBox();
+            if (compact) assert.equal(top, null, 'only one copy is shown when the menu badge would crowd the top name');
+            else assert.ok(top && top.y + top.height < badge.y, 'even a long menu badge leaves the top name clear');
+            await f.page.evaluate(() => document.documentElement.removeAttribute('data-umininn-player-controls-open'));
+            await center.waitFor({ state: 'hidden' });
+            assertTopCenter(await nameState(f, key, 'promote-top-right'), { compact, allowHidden: short });
+        }
+        if (compact && !short) {
+            // The top row has no up arrow. A second line fits under its
+            // shortcuts even when the centered first-line gap is too narrow.
+            await heart(f, keys[0]).focus(); await settled(f);
+            assertTopCenter(await nameState(f, keys[0], 'promote-top-right'), { compact: true });
+        }
+    }
+    await assertContinuity(f, before);
+});
+
+test('top names refresh metadata without replacing labels, animating, capturing audio or touching media', browserCase, async t => {
     const f = await setup(t, { audioUserscript: true }); if (!f) return;
     const { keys, initial } = await fixed(f), key = keys[2], before = await snapshot(f);
     const start = await f.page.evaluate(key => {
@@ -320,7 +401,7 @@ test('corner names refresh metadata without replacing labels, animating, capturi
     assert.deepEqual(await geometry(f), initial); await assertContinuity(f, before);
 });
 
-test('corner labels yield to editors and show a single selected channel even without promotion controls', browserCase, async t => {
+test('top labels yield to editors and show a single selected channel even without promotion controls', browserCase, async t => {
     const f = await setup(t); if (!f) return;
     const { keys, initial } = await fixed(f), before = await snapshot(f);
     for (const selector of ['#adjust-player-positions', '#enlarge-player']) {
@@ -337,7 +418,7 @@ test('corner labels yield to editors and show a single selected channel even wit
     await assertIdleNames(f, {});
 });
 
-test('tiny corner labels cannot push icons together or overflow the player when there is no text room', browserCase, async t => {
+test('tiny centered labels cannot push icons together or overflow the player when there is no text room', browserCase, async t => {
     const f = await setup(t, { audioUserscript: true }); if (!f) return;
     const before = await snapshot(f);
     await f.page.evaluate(() => {
@@ -359,8 +440,7 @@ test('tiny corner labels cannot push icons together or overflow the player when 
     assert.ok(controls.every(value => value.width > 0 && value.height > 0 && value.inside && value.hit), JSON.stringify(controls));
     for (let index = 1; index < controls.length; index++) assert.ok(controls[index - 1].right <= controls[index].left);
     const state = await nameState(f, keys[0], 'promote-top-right');
-    assert.equal(state.pointerEvents, 'none'); assert.equal(state.hitName, false);
-    if (!state.hidden && state.name.width > 0) assert.ok(state.name.left >= state.button.right && state.name.right <= state.toolbar.left);
+    assertTopCenter(state, { compact: true, allowHidden: true });
     await capture(f, keys[0], 'tiny');
     await assertContinuity(f, before);
 });

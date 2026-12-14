@@ -96,7 +96,7 @@
             await loadScript('./topbar-menu.js?v=20261213-player-names');
             await loadScript('./layout-bookmarks.js?v=20261104-last-row-center');
             await loadScript('./shared-bookmarks.js?v=20261024-bookmarks-delete-all');
-            await loadScript('./tv-app.js?v=20261213-player-names');
+            await loadScript('./tv-app.js?v=20261215-centered-names');
             if (!window.tvAppReady || typeof window.tvAppReady.then !== 'function') {
                 throw new Error('TV application did not initialize');
             }
